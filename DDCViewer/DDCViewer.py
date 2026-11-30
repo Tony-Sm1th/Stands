@@ -181,10 +181,47 @@ class SerialBarPlotApp:
         # Обработчик закрытия окна
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
+        self.TEST_LOG_MODE = True
+        #self.root.after(500, self._test_log_loop)  # ← ТЕСТ: убери эту строку, чтобы выключить
+
     # def on_window_resize(self, event):
     #     """Обработка изменения размера окна"""
     #     # Небольшая задержка для стабилизации размера
     #     self.root.after(100, self.update_layout)
+
+    def _test_log_loop(self):
+        """ТЕСТ: генерирует данные и пишет в CSV каждые 200 мс."""
+        if not self.TEST_LOG_MODE:
+            return
+        try:
+            # Если логирование не включено — включим автоматически
+            if not self.log_enabled:
+                self.start_logging()
+            
+            # Генерируем 128 значений: колокол + шум
+            x = np.arange(1, 129, dtype=float)
+            values = 256 + 3000 * np.exp(-((x - 64.5) ** 2) / (2 * 8.0 ** 2))
+            # Шум
+            values += np.random.randint(-200, 200, size=128)
+            # Пара выбросов
+            values[10] += 1500
+            values[100] += 1200
+            values = np.clip(values, 0, 65535).astype(int)
+            
+            self.data_buffer = values
+            self.center_of_gravity = 64.5 + np.random.uniform(-1.5, 1.5)
+            self.extra_value = self.config.CHECK_WORD_EXPECTED
+            
+            self.write_current_data_to_log()
+            self.update_plot_data(self.data_buffer)
+            self.update_gravity_display()
+            self.update_check_word_display()
+            
+        except Exception as e:
+            print(f"TEST log error: {e}")
+        
+        # Следующий вызов через 200 мс
+        self.root.after(200, self._test_log_loop)
 
     def setup_styles(self):
         """Настройка стилей виджетов"""
@@ -1695,16 +1732,23 @@ class SerialBarPlotApp:
             self.log_filename = f"ddc_data_{timestamp}.csv"
             log_path = os.path.join(log_dir, self.log_filename)
             
-            # Открываем файл для записи
             self.log_file = open(log_path, 'w', encoding='utf-8')
             self.log_enabled = True
             
-            # Пишем заголовок (один раз) - время в конце
-            header = ""
-            for i in range(1, 129):
-                header += f"{i};"
-            header += "Gravity center;Gravity center 10%;Time\n"
-            self.log_file.write(header)
+            sw = self.config.STRIP_WIDTH_MM
+            
+            # --- Строка 1: номера проволочек + 4 ЦТ + время ---
+            row1 = [str(i) for i in range(1, 129)]
+            row1 += ["Gravity center", "Gravity center 10%",
+                     "Gravity center mm", "Gravity center 10% mm", "Time"]
+            
+            # --- Строка 2: координаты в мм под проволочками, остальное пусто ---
+            row2 = [f"{i * sw:.2f}" for i in range(1, 129)]
+            row2 += [""] * 5  # под 4 ЦТ и Time
+            
+            self.log_file.write(";".join(row1) + "\n")
+            self.log_file.write(";".join(row2) + "\n")
+            
             self.log_file.flush()
             
             self.log_message(f"✓ Запись в файл включена: {self.log_filename}")
@@ -1728,23 +1772,37 @@ class SerialBarPlotApp:
         self.log_file = None
 
     def write_current_data_to_log(self):
-        """Запись текущих данных в CSV файл (время последним столбцом)"""
+        """Запись текущих данных в CSV файл (с 3-й строки).
+        Порядок: 128 значений (попугаи), Gravity center, Gravity center 10%,
+        Gravity center mm, Gravity center 10% mm, Time."""
         if not self.log_enabled or self.log_file is None or self.log_file.closed:
             return
         
         try:
-            line = ""
+            sw = self.config.STRIP_WIDTH_MM
+            row = []
+            
+            # 128 значений в "попугаях"
             for value in self.data_buffer:
-                line += f"{int(value)};"
+                row.append(f"{int(value)}")
             
-            line += f"{self.center_of_gravity:.6f};"
+            # ЦТ (полный) в каналах
+            row.append(f"{self.center_of_gravity:.6f}")
             
+            # ЦТ (10%) в каналах
             cog10 = self.calculate_center_of_gravity_threshold(0.10)
-            line += f"{cog10:.6f};" if cog10 is not None else ";"
+            row.append(f"{cog10:.6f}" if cog10 is not None else "")
             
-            line += f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}\n"
+            # ЦТ (полный) в мм
+            row.append(f"{self.center_of_gravity * sw:.4f}")
             
-            self.log_file.write(line)
+            # ЦТ (10%) в мм
+            row.append(f"{cog10 * sw:.4f}" if cog10 is not None else "")
+            
+            # Время
+            row.append(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}")
+            
+            self.log_file.write(";".join(row) + "\n")
             self.log_file.flush()
             
         except Exception as e:
