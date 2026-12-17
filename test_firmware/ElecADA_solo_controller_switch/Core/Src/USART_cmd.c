@@ -6,14 +6,22 @@
  */
 #include "USART_cmd.h"
 
+/* ========================================================================== */
+/*                       ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ И НАСТРОЙКИ                    */
+/* ========================================================================== */
 char str[100];
-uint32_t target_offset = 0;
-float pf = 0.95;
+
 float CAPACITOR = 100.0f;
-float INTEGRATOR_VOLT = 4.0f;
+float INTEGRATOR_ADC_VOLT = 4.5f;
+float INTEGRATOR_COMP_VOLT = 3.5f;
+
 USART_prop_ptr usartprop;
 UART_HandleTypeDef *uart;
 void (*parse_func)(void*);
+
+/* ========================================================================== */
+/*                 СЛОЙ 1: ТРАНСПОРТ UART, DMA И УТИЛИТЫ                      */
+/* ========================================================================== */
 
 void USART_net_init(UART_HandleTypeDef *huart) {
 	usartprop.usart_buf[0] = 0;
@@ -25,33 +33,75 @@ void USART_set_parse_func(void (*func)(void*)) {
 	parse_func = func;
 }
 
-void USART_cmd_RxCpltCallback() {
-	uint8_t b;
-	b = str[0];
-	if (usartprop.usart_cnt > BUFFER_SIZE) {
+void USART_cmd_RxCpltCallback(void) {
+	uint8_t b = str[0];
+
+	if (usartprop.usart_cnt >= BUFFER_SIZE - 1) {
 		usartprop.usart_cnt = 0;
 		HAL_UART_Receive_IT(uart, (uint8_t*) str, 1);
 		return;
 	}
+
 	usartprop.usart_buf[usartprop.usart_cnt] = b;
 	if (b == '\n') {
 		usartprop.usart_buf[usartprop.usart_cnt + 1] = 0;
-		parse_func((char*) usartprop.usart_buf);
+		if (parse_func != NULL) {
+			parse_func((char*) usartprop.usart_buf);
+		}
 		usartprop.usart_cnt = 0;
 		HAL_UART_Receive_IT(uart, (uint8_t*) str, 1);
 		return;
 	}
+
 	usartprop.usart_cnt++;
 	HAL_UART_Receive_IT(uart, (uint8_t*) str, 1);
 }
 
+void print_UART(UART_HandleTypeDef *p_uart, const uint8_t *buf, size_t len) {
+	if (len == 0 || buf == NULL)
+		return;
+
+
+	uint32_t timeout = HAL_GetTick();
+	while (p_uart->gState != HAL_UART_STATE_READY) {
+		if ((HAL_GetTick() - timeout) > 50) {
+			HAL_UART_AbortTransmit(p_uart);
+			break;
+		}
+	}
+	HAL_GPIO_WritePin(UART_RE_DE_GPIO_Port, UART_RE_DE_Pin, SET);
+	HAL_UART_Transmit_DMA(p_uart, (uint8_t*) buf, (uint16_t) len);
+}
+
+
+
+
+void USART_serial_log(uint8_t *data, uint16_t len, uint8_t direction,
+		bool format) {
+	if (direction == 1) {
+		printf("[%ldms][IN] ", HAL_GetTick());
+	} else if (direction == 0) {
+		printf("[%ldms][OUT] ", HAL_GetTick());
+	}
+
+	if (format) {
+		for (int i = 0; i < len; i++) {
+			printf("%02X ", data[i]);
+		}
+	} else {
+		printf("%s", data);
+	}
+	printf("\n");
+}
+
 void atoh(char *ascii_ptr, char *hex_ptr, int len) {
-	int i;
 	printf("[ECHO_atoh] ");
-	for (i = 0; i < (len / 2); i++) {
+	for (int i = 0; i < (len / 2); i++) {
 		if (ascii_ptr[i * 2] == '\n' || ascii_ptr[i * 2] == '\r'
-				|| ascii_ptr[i * 2 + 1] == '\n' || ascii_ptr[i * 2 + 1] == '\r')
+				|| ascii_ptr[i * 2 + 1] == '\n'
+				|| ascii_ptr[i * 2 + 1] == '\r') {
 			continue;
+		}
 		*(hex_ptr + i) =
 				(*(ascii_ptr + (2 * i)) <= '9') ?
 						((*(ascii_ptr + (2 * i)) - '0') * 16) :
@@ -65,76 +115,211 @@ void atoh(char *ascii_ptr, char *hex_ptr, int len) {
 	printf("\n\n");
 }
 
-void USART_serial_log(uint8_t *data, uint16_t len, uint8_t direction,
-bool format) {
-	if (direction == 1) {
-		printf("[%ldms][IN] ", HAL_GetTick());
-	} else if (direction == 0) {
-		printf("[%ldms][OUT] ", HAL_GetTick());
-	}
-	if (format == true) {
-		for (int i = 0; i < len; i++) {
-			printf("%02X ", data[i]);
+/* ========================================================================== */
+/*             СЛОЙ 2: ЗАПУСК / ОСТАНОВКА ТЕСТА И СПРАВКА                     */
+/* ========================================================================== */
+
+static void handle_test_command(char state_char) {
+	if (state_char == '1') {
+		printf("Start test\n");
+		MAX_ADC = 65535;
+
+		Reset_Moving_Window();
+		Reset_Integrator();
+		Reset_Stats();
+
+		ts.adc_dose = 0;
+		ts.pulse_dose = 0;
+		ts.mix_dose = 0;
+		ts.pulses = 0;
+		ts.last_pulses = 0;
+		ts.last_adc = 0;
+		ts.last_pulses_sec = 0;
+		ts.last_adc_sec = 0;
+		ts.comparator_triggered = false;
+		ts.stop_sync = false;
+		ts.adc_ready = false;
+		ts.target_reached = false;
+		ts.first_entry = true;
+		__HAL_TIM_SET_COUNTER(&pulse_cnt, 0);
+
+		ts.start = true;
+		ts.start_tick = HAL_GetTick();
+
+		if (ts.mode == 0) {
+			Start_Integrator_Processing();
+		} else {
+			ts.sync_window_active = false;
+			__HAL_GPIO_EXTI_CLEAR_IT(L_START_STOP_Pin);
+			HAL_NVIC_ClearPendingIRQ(Start_Stop_IRQ);
+			HAL_NVIC_EnableIRQ(Start_Stop_IRQ);
 		}
 	} else {
-		printf("%s", data);
+		HAL_NVIC_DisableIRQ(Start_Stop_IRQ);
+		Reset_Integrator();
+		Reset_Stats();
+		Reset_Moving_Window();
+		ts.start = false;
+
+		/* Сохраняем пользовательские настройки перед обнулением структуры */
+		uint8_t saved_mode = ts.mode;
+		uint8_t saved_rst_mode = ts.rst_mode;
+		uint8_t saved_win_n = ts.win_n;
+		int32_t saved_time = ts.time_update;
+		uint32_t saved_swin = ts.sync_window_us;
+		int64_t saved_tdose = ts.target_dose;
+		bool saved_tdose_en = ts.target_dose_en;
+		bool saved_arr_en = ts.arr_en;
+
+		memset(&ts, 0, sizeof(ts));
+
+		ts.mode = saved_mode;
+		ts.rst_mode = saved_rst_mode;
+		ts.win_n = (saved_win_n > 0) ? saved_win_n : 8;
+		ts.time_update = saved_time;
+		ts.sync_window_us = saved_swin;
+		ts.target_dose = saved_tdose;
+		ts.target_dose_en = saved_tdose_en;
+		ts.arr_en = saved_arr_en;
+		ts.first_entry = true;
+
+		printf("Stop test\n");
 	}
-	printf("\n");
 }
 
+static void print_help_and_status(void) {
+	char help_buf[1792];
+	uint8_t active_win = (ts.win_n > 0) ? ts.win_n : 8;
+
+	int len =
+			snprintf(help_buf, sizeof(help_buf),
+					"\n--- Available Commands ---\n"
+							"test_m:<0|1>    - Mode: 0 = settings (periodic), 1 = sync (pulse)\n"
+							"test:<1|0>      - Start (1) or Stop (0) measurement\n"
+							"rst_mode:<0|1>  - Reset: 0 = Comparator IRQ, 1 = ADC predictive\n"
+							"win_n:<1-32>    - Moving average window size for ADC reset (default 8)\n"
+							"ttime:<ms>      - Update interval in settings mode (default 1000 ms)\n"
+							"swin:<us>       - Sync window duration in us (0 = wait falling edge)\n"
+							"tdose:<val>     - Target dose cutoff in ADC counts (parrots)\n"
+							"tdose_en:<1|0>  - Enable (1) or Disable (0) target dose cutoff\n"
+							"arr:<1|0>       - Enable (1) or Disable (0) raw ADC array print\n"
+							"cap:<pF>        - Set integrator capacitor in pF (1-100000)\n"
+							"volt_comp:<V>   - Set comparator / reset threshold V (0.1-4.9)\n"
+							"volt_adc:<V>    - Set ADC reference voltage V (0.1-4.9)\n"
+							"max_adc:<val>   - Set max ADC value in parrots (default 65535)\n"
+							"?:              - Show this help\n"
+							"--- Current Settings ---\n"
+							"Mode:           %s\n"
+							"Reset mode:     %s\n"
+							"Window N:       %u\n"
+							"Time update:    %ld ms\n"
+							"Sync window:    %lu us\n"
+							"Target dose:    %lld (%s)\n"
+							"Array dump:     %s\n"
+							"Capacitor:      %.1f pF\n"
+							"Comparator V:   %.2f V\n"
+							"ADC ref V:      %.2f V\n"
+							"Max ADC:        %u\n"
+							"------------------------\n",
+					(ts.mode == 0) ? "SETTINGS (0)" : "SYNC (1)",
+					(ts.rst_mode == 1) ?
+							"ADC predictive (1)" : "Comparator (0)", active_win,
+					ts.time_update, ts.sync_window_us,
+					(long long) ts.target_dose,
+					ts.target_dose_en ? "ON" : "OFF", ts.arr_en ? "ON" : "OFF",
+					CAPACITOR, INTEGRATOR_COMP_VOLT, INTEGRATOR_ADC_VOLT,
+					MAX_ADC);
+
+	if (len > 0) {
+		print_UART(out_uart, (uint8_t*) help_buf, len);
+	}
+}
+
+/* ========================================================================== */
+/*                 СЛОЙ 3: ГЛАВНЫЙ ПАРСЕР ВХОДЯЩИХ КОМАНД                     */
+/* ========================================================================== */
+
 void string_parse(char *buf_str) {
+	/* 1. Режим работы и запуск/остановка */
 	if (strncmp(buf_str, "test_m:", 7) == 0) {
-		if (buf_str[7] == '0') {
-			ts.mode = 0;
-			printf("test mode: settings\n");
-			dose_parse_data(&(ts.mode));
-		} else {
-			ts.mode = 1;
-			dose_parse_data(&(ts.mode));
-			printf("test mode: sync\n");
+		ts.mode = (buf_str[7] == '0') ? 0 : 1;
+		dose_parse_data(&(ts.mode));
+		printf("test mode: %s\n", (ts.mode == 0) ? "settings" : "sync");
 
-		}
 	} else if (strncmp(buf_str, "test:", 5) == 0) {
-		if (buf_str[5] == '1') {
-			printf("Start test\n");
-			Reset_Integrator();
-			//delay_us(1000000);
-			//Stop_Comparator();
-			//delay_us(5000000);
-			ts.start = true;
-			if(ts.mode == 0){
-				Start_Integrator_Processing();
-			}else{
-				__HAL_GPIO_EXTI_CLEAR_IT(L_START_STOP_Pin);
-				// Примечание: в новых семействах (G0, H7, U5 и др.) могут использоваться
-				// __HAL_GPIO_EXTI_CLEAR_RISING_IT(GPIO_PIN_0) и __HAL_GPIO_EXTI_CLEAR_FALLING_IT(GPIO_PIN_0)
+		handle_test_command(buf_str[5]);
 
-				// 2. Очищаем отложенное прерывание в самом контроллере NVIC
-				HAL_NVIC_ClearPendingIRQ(Start_Stop_IRQ);
-				 HAL_NVIC_EnableIRQ(Start_Stop_IRQ);
-			}
-			//Start_Pulse_cnt();
-			ts.start_tick = HAL_GetTick();
+		/* 2. Настройки отсечки и скользящего окна */
+	} else if (strncmp(buf_str, "rst_mode:", 9) == 0) {
+		ts.rst_mode = (buf_str[9] == '1') ? 1 : 0;
+		Reset_Moving_Window();
+		printf("Reset mode: %s\n",
+				(ts.rst_mode == 1) ? "ADC predictive (1)" : "Comparator (0)");
+
+	} else if (strncmp(buf_str, "win_n:", 6) == 0) {
+		uint8_t n = (uint8_t) strtoul(buf_str + 6, NULL, 10);
+		if (n >= 1 && n <= MAX_WIN_SIZE) {
+			ts.win_n = n;
+			Reset_Moving_Window();
+			printf("Moving window size N = %u\n", ts.win_n);
 		} else {
-			HAL_NVIC_DisableIRQ(Start_Stop_IRQ);
-			Reset_Integrator();
-			//Stop_Integrator_Processing();
-			ts.start = false;
-			int32_t temp_time = ts.time_update;
-			uint8_t temp;
-			if(ts.mode == 1){
-				temp = ts.mode;
-			}
-			memset(&ts, 0, sizeof(ts));
-			ts.time_update = temp_time;
-			ts.mode = temp;
-			printf("Stop test\n");
-			//Stop_Pulse_cnt();
+			printf("ERROR: win_n must be 1-%d\n", MAX_WIN_SIZE);
 		}
 
+		/* 3. Временные окна, целевая доза и диагностика */
 	} else if (strncmp(buf_str, "ttime:", 6) == 0) {
 		ts.time_update = strtol(buf_str + 6, NULL, 10);
 		printf("Time update %ld ms\n", ts.time_update);
+
+	} else if (strncmp(buf_str, "swin:", 5) == 0) {
+		ts.sync_window_us = strtoul(buf_str + 5, NULL, 10);
+		printf("Sync window: %lu us\n", ts.sync_window_us);
+
+	} else if (strncmp(buf_str, "tdose:", 6) == 0) {
+		ts.target_dose = strtoll(buf_str + 6, NULL, 10);
+		printf("Target dose set to: %lld\n", (long long) ts.target_dose);
+
+	} else if (strncmp(buf_str, "tdose_en:", 9) == 0) {
+		ts.target_dose_en = (buf_str[9] == '1');
+		printf("Target dose cutoff: %s\n", ts.target_dose_en ? "ON" : "OFF");
+
+	} else if (strncmp(buf_str, "arr:", 4) == 0) {
+		ts.arr_en = (buf_str[4] == '1');
+		printf("ADC array dump: %s\n", ts.arr_en ? "ON" : "OFF");
+
+		/* 4. Аналоговые параметры тракта */
+	} else if (strncmp(buf_str, "cap:", 4) == 0) {
+		float cap_value = atof(buf_str + 4);
+		if (cap_value > 0.0f && cap_value <= 100000.0f) {
+			CAPACITOR = cap_value;
+			printf("Capacitor set to: %.1f pF\n", CAPACITOR);
+		} else {
+			printf("ERROR: capacitor must be 1-100000 pF\n");
+		}
+
+	} else if (strncmp(buf_str, "volt_comp:", 10) == 0) {
+		float volt_value = atof(buf_str + 10);
+		if (volt_value > 0.0f && volt_value < 5.0f) {
+			INTEGRATOR_COMP_VOLT = volt_value;
+			printf("Comparator voltage set to: %.2f V\n", INTEGRATOR_COMP_VOLT);
+		} else {
+			printf("ERROR: voltage must be 0.1-4.9 V\n");
+		}
+
+	} else if (strncmp(buf_str, "volt_adc:", 9) == 0) {
+		float volt_value = atof(buf_str + 9);
+		if (volt_value > 0.0f && volt_value < 5.0f) {
+			INTEGRATOR_ADC_VOLT = volt_value;
+			printf("ADC ref voltage set to: %.2f V\n", INTEGRATOR_ADC_VOLT);
+		} else {
+			printf("ERROR: voltage must be 0.1-4.9 V\n");
+		}
+
+	} else if (strncmp(buf_str, "max_adc:", 8) == 0) {
+		MAX_ADC = (uint16_t) strtol(buf_str + 8, NULL, 10);
+		printf("MAX_ADC %u\n", MAX_ADC);
+
+		/* 5. Ручное управление ключами и триггерами */
 	} else if (strncmp(buf_str, "np:", 3) == 0) {
 		if (buf_str[3] == '1') {
 			HAL_GPIO_WritePin(nPR_GPIO_Port, nPR_Pin, RESET);
@@ -144,20 +329,8 @@ void string_parse(char *buf_str) {
 		} else {
 			HAL_GPIO_WritePin(nPR_GPIO_Port, nPR_Pin, RESET);
 			printf("np OFF\n");
-
 		}
-	} else if (strncmp(buf_str, "c:", 2) == 0) {
-		if (buf_str[2] == '1') {
-			HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, RESET);
-			//HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, RESET);
-			printf("S1 open S2 closed\n");
-		} else {
-			HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, SET);
-			//HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, RESET);
-			printf("S1 closed S2 open\n");
-
-		}
-	}else if (strncmp(buf_str, "nc:", 3) == 0) {
+	} else if (strncmp(buf_str, "nc:", 3) == 0) {
 		if (buf_str[3] == '1') {
 			HAL_GPIO_WritePin(nCLR_GPIO_Port, nCLR_Pin, RESET);
 			HAL_GPIO_WritePin(nPR_GPIO_Port, nPR_Pin, SET);
@@ -166,7 +339,6 @@ void string_parse(char *buf_str) {
 		} else {
 			HAL_GPIO_WritePin(nCLR_GPIO_Port, nCLR_Pin, RESET);
 			printf("nclr OFF\n");
-
 		}
 	} else if (strncmp(buf_str, "r:", 2) == 0) {
 		HAL_GPIO_WritePin(nPR_GPIO_Port, nPR_Pin, RESET);
@@ -174,77 +346,18 @@ void string_parse(char *buf_str) {
 		HAL_GPIO_WritePin(nPR_GPIO_Port, nPR_Pin, SET);
 		HAL_GPIO_WritePin(nCLR_GPIO_Port, nCLR_Pin, SET);
 		printf("RESET\n");
-	} else if (strncmp(buf_str, "max_adc:", 8) == 0) {
-		MAX_ADC = strtol(buf_str + 8, NULL, 10);
-		//Set_Prediction_Factor(pf);
-		printf("MAX_ADC %d\n", MAX_ADC);
-	} else if (strncmp(buf_str, "cap:", 4) == 0) {
-		float cap_value = atof(buf_str + 4);
-		if (cap_value > 0 && cap_value < 1000) {
-			CAPACITOR = cap_value;
-			printf("Capacitor set to: %.1f pF\n", CAPACITOR);
+	} else if (strncmp(buf_str, "c:", 2) == 0) {
+		if (buf_str[2] == '1') {
+			HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, RESET);
+			printf("S1 closed (0)\n");
 		} else {
-			printf("ERROR: capacitor must be 1-999 pF\n");
+			HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, SET);
+			printf("S1 open (1)\n");
 		}
-	} else if (strncmp(buf_str, "volt:", 5) == 0) {
-		float volt_value = atof(buf_str + 5);
-		if (volt_value > 0 && volt_value < 5.0f) {
-			INTEGRATOR_VOLT = volt_value;
-			printf("Integrator voltage set to: %.2f V\n", INTEGRATOR_VOLT);
-		} else {
-			printf("ERROR: voltage must be 0.1-4.9 V\n");
-		}
-	}
-//	} else if (strncmp(buf_str, "?:", 2) == 0) {
-//		char help_buf[2048];
-//		int len =
-//				snprintf(help_buf, sizeof(help_buf),
-//						"\n--- Available Commands ---\n"
-//								"target:<value>      - Set target dose for all spots\n"
-//								"target_off:<value>  - Set offset step between spots\n"
-//								"pf:<value>          - Set prediction factor (0-100, where 100=100%%)\n"
-//								"                    - 100 = no early switch (exact target)\n"
-//								"                    - 90  = switch at 90%% of target\n"
-//								"                    - 99  = minimal early switch\n"
-//								"spot_num:<value>    - Set number of spots to print in package\n"
-//								"cap:<value>         - Set capacitor value in pF (e.g. cap:40)\n"
-//								"volt:<value>        - Set integrator voltage in V (e.g. volt:0.5)\n"
-//								"pulse:1             - Start pulse counting / enable system\n"
-//								"pulse:0             - Stop pulse counting / disable system\n"
-//								"max_adc:<value>     - Set max adc value in parrots\n"
-//								"r                   - Reset trigger (restart system)\n"
-//								"?:                  - Show this help\n"
-//								"--- Current Settings ---\n"
-//								"Target dose:    %lu\n"
-//								"Target offset:  %ld\n"
-//								"Prediction factor: %.1f%%\n"
-//								"Spot print:     %d\n"
-//								"Pulse run:      %s\n"
-//								"Max adc:        %u\n"
-//								"Capacitor:      %.1f pF\n"
-//								"Integrator V:   %.2f V\n"
-//								"--- SD Card Info ---\n"
-//								"SD ready:       %s\n"
-//								"Current file:   %s\n"
-//								"Session:        %lu\n"
-//								"------------------------\n", dt.dose_table[0],
-//						target_offset, pf * 100.0f, SPOT_PRINT,
-//						sf.pulse_run ? "ON" : "OFF", MAX_ADC, CAPACITOR,
-//						INTEGRATOR_VOLT, sd_manager.is_ready ? "YES" : "NO",
-//						sd_manager.current_filename[0] != '\0' ?
-//								sd_manager.current_filename : "not set",
-//						sd_manager.session_counter);
-//
-//		print_UART(spiu_uart, (uint8_t*) help_buf, len);
-//	}
-	else {
-
+		/* 6. Справка */
+	} else if (strncmp(buf_str, "?:", 2) == 0) {
+		print_help_and_status();
+	} else {
 		printf("[ECHO] %s", buf_str);
 	}
-
-}
-
-void print_UART(UART_HandleTypeDef p_uart, const uint8_t *buf, size_t len) {
-	HAL_GPIO_WritePin(UART_RE_DE_GPIO_Port, UART_RE_DE_Pin, SET);
-	HAL_UART_Transmit_DMA(&p_uart, buf, len);
 }

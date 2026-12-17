@@ -27,6 +27,6 @@ void USART_cmd_RxCpltCallback(void);
 void atoh(char *ascii_ptr, char *hex_ptr, int len);
 void USART_serial_log(uint8_t *data, uint16_t len, uint8_t direction,
 		bool format);
-void print_UART(UART_HandleTypeDef p_uart, const uint8_t *buf, size_t len);
+void print_UART(UART_HandleTypeDef *p_uart, const uint8_t *buf, size_t len);
 
 #endif /* INC_USART_CMD_H_ */

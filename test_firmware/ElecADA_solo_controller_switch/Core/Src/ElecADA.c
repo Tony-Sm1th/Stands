@@ -1,409 +1,490 @@
-/*
- * ElecADA.c
- *
- *  Created on: Apr 3, 2026
- *      Author: Tony
- */
-
 #include "ElecADA.h"
 
-//#define SAMPLE
-
-//SMPD API
-
-char buf[10000] = { 0 };
+/* ========================================================================== */
+/*                       ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ И БУФЕРЫ                       */
+/* ========================================================================== */
 extern float CAPACITOR;
-extern float INTEGRATOR_VOLT;
-extern float pf;
+extern float INTEGRATOR_ADC_VOLT;
+extern float INTEGRATOR_COMP_VOLT;
+extern DMA_HandleTypeDef hdma_usart3_tx;
+
 DOSIMETER_MODE dosimeter_mode = SETTINGS_MODE;
-
-uint8_t SPOT_PRINT = 10;
-uint64_t dose_remainder = 0;
 uint16_t MAX_ADC = 65535;
-uint16_t adc_buf[4];
-
 ADC_STATE adc_state = RESET_ADC;
 Timers_t tim = { 0 };
-Testing_t ts = { .time_update = 1000, .first_entry = true,.start = false };
 
-extern DMA_HandleTypeDef hdma_usart3_tx;
-void Start_Comparator() {
-	//HAL_TIM_Base_Start(&pulse_cnt);
-	//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
+Testing_t ts = { .time_update = 1000, .win_n = 8, .rst_mode = 0, .first_entry =
+true, .start = false };
 
-	 // 1. Очищаем ОБА флага: и флаг триггера, и флаг первого канала (TI1FP1)
-	    __HAL_TIM_CLEAR_FLAG(&pulse_cnt, TIM_FLAG_TRIGGER);
+static char buf[10000] = { 0 };
+static int64_t test_arr[10000] = { 0 };
+static int k = 0;
 
-	    // 2. Очищаем очередь в контроллере прерываний NVIC
-	    HAL_NVIC_ClearPendingIRQ(pulse_timer_IRQ);
+/* Буфер скользящего окна для предиктивного сброса по АЦП */
+static int32_t win_buf[MAX_WIN_SIZE] = { 0 };
+static uint8_t win_idx = 0;
+static uint8_t win_count = 0;
+static int64_t win_sum = 0;
 
-	    // 3. Включаем прерывание триггера
-	    __HAL_TIM_ENABLE_IT(&pulse_cnt, TIM_IT_TRIGGER);
-}
-
-void Stop_Comparator() {
-	//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,SET);
-
-
-	// 1. Выключаем прерывание триггера и останавливаем счетчик TIM5
-	__HAL_TIM_DISABLE_IT(&pulse_cnt, TIM_IT_TRIGGER);
-}
-
-
-void Start_Integrator_Processing() {
-//	Set_ADC_switches(HOLD_ADC);
-//	delay_us(10);
-//	Set_ADC_switches(RESET_ADC);
-//	delay_us(10);
-
-Set_ADC_switches(PRE_INT_HOLD_ADC);
-delay_us(1);
-Start_ADC();
-Start_Comparator();
-delay_us(3);
-Set_ADC_switches(START_INTEGRATING);
-
-
-}
-
-void Stop_Integrator_Processing() {
-Stop_Comparator();
-Set_ADC_switches(HOLD_ADC);
-Start_ADC();
-delay_us(6);
-Set_ADC_switches(RESET_ADC);
-}
+/* ========================================================================== */
+/*             СЛОЙ 1: УПРАВЛЕНИЕ АППАРАТУРОЙ (КЛЮЧИ, АЦП, КОМПАРАТОР)       */
+/* ========================================================================== */
 
 void Set_ADC_switches(ADC_STATE state) {
-switch (state) {
-case HOLD_ADC:
-	HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
-	HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_SET);
-	//delay_us(10);
-	break;
-case RESET_ADC:
-	HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
-	HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_RESET);
-	//delay_us(10);
-	break;
-case PRE_INT_HOLD_ADC:
-	HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
-	HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_SET);
-	break;
-case START_INTEGRATING:
-	HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_RESET);
-	HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_SET);
-	break;
-case CLOSE_BOTH:
-	HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_RESET);
-	HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_RESET);
-	break;
-default:
-	HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
-	HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_RESET);
-	break;
-}
-}
-
-void Reset_Integrator(){
-//	ts.start = false;
-	Stop_Comparator();
-//	Stop_ADC();
-	Set_ADC_switches(RESET_ADC);
-}
-void Start_ADC(void) {
-	HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,SET);
-/* 1. Останавливаем таймер и сбрасываем счётчик */
-adc_tim->CR1 &= ~TIM_CR1_CEN;
-adc_tim->CNT = 0;
-
-/* 2. Гарантируем, что выход канала 1 включён */
-adc_tim->CCER |= TIM_CCER_CC1E;
-
-/* 3. Сбрасываем флаг прерывания и разрешаем прерывание по переполнению */
-adc_tim->SR = ~TIM_SR_UIF;
-adc_tim->DIER |= TIM_DIER_UIE;
-
-/* 4. Запускаем счётчик (в режиме OPM он сам остановится на ARR) */
-adc_tim->CR1 |= TIM_CR1_CEN;
-}
-
-void Stop_ADC() {
-HAL_TIM_Base_Stop_IT(&adc_timer);
-HAL_TIM_PWM_Stop_IT(&adc_timer, adc_channel);
-}
-
-//#define ADC_BUFFER_SIZE 100
-
-void dose_parse_data(uint8_t *data) {
-switch (*data) {
-case 1:
-	dosimeter_mode = SYNC_MODE;
-	ts.sync_latch_low = false;
-	break;
-case 0:
-	//Stop_ADC();
-	dosimeter_mode = SETTINGS_MODE;
-	ts.sync_latch_high = false;
-	//Start_ADC();
-	break;
-}
-}
-//static void calc_current(uint32_t time){
-//
-//}
-static void send_data_test() {
-
-uint32_t pulses_sec = ts.pulses - ts.last_pulses_sec;
-int64_t adc_sec = (int64_t) ts.adc_dose - ts.last_adc_sec;
-
-ts.last_pulses_sec = ts.pulses;
-ts.last_adc_sec = (int64_t) ts.adc_dose;
-
-// adc/pulse — главное число: должно быть ≈ MAX_ADC
-int64_t adc_per_pulse = (pulses_sec > 0) ? (adc_sec / (int64_t) pulses_sec) : 0;
-
-// остаток пилы от mix_dose — для оценки шума АЦП
-uint32_t mix_rem = (uint32_t) (ts.mix_dose % MAX_ADC);
-double charge_per_pulse = CAPACITOR * 1e-12f * INTEGRATOR_VOLT;
-double current_amps_pulse = pulses_sec * charge_per_pulse;
-double current_nA_pulse = current_amps_pulse * 1e9f;
-
-double current_amps_adc = adc_sec / (double) MAX_ADC * charge_per_pulse;
-double current_nA_adc = current_amps_adc * 1e9f;
-
-int n = snprintf(buf, sizeof(buf), "[%lu]\n"
-		"          %-15s %-10s\n"
-		"adose     %-15llu %-15.3f\n"
-		"pdose     %-15llu %-15.3f\n"
-		"mdose     %-15llu %-15.3f\n"
-		"\n"
-		"pulses/sec  %lu\n"
-		"adc/sec     %lld\n"
-		"adc/pulse   %lld\n"
-		"mix_rem     %lu\n\n"
-		"acurrent     %f nA\n"
-		"pcurrent     %f nA\n"
-		"\n", ts.cnt++, "parrots", "pulses", ts.adc_dose,
-		(double) ts.adc_dose / (double) MAX_ADC, ts.temp_dose,
-		(double) ts.temp_dose / (double) MAX_ADC, ts.mix_dose,
-		(double) ts.mix_dose / (double) MAX_ADC, pulses_sec,
-		(long long) adc_sec, (long long) adc_per_pulse, mix_rem, current_nA_adc,
-		current_nA_pulse);
-
-print_UART(out_uart, (uint8_t*) buf, n);
-}
-
-static void send_data_sync() {
-int64_t adc_per_pulse =
-		(ts.pulse_dose > 0) ? (ts.adc_dose / (int64_t) ts.pulse_dose) : 0;
-
-static int64_t prev_adc = 0;
-double dev_percent = 0.0;
-
-// Защита от деления на ноль при самом первом вызове функции
-if (prev_adc != 0) {
-	dev_percent = ((double) ((int64_t) ts.adc_dose - prev_adc)
-			/ (double) prev_adc) * 100.0;
-}
-
-uint32_t period = Processing_Timer(false, &tim.spot);
-double charge_per_pulse = CAPACITOR * 1e-12f * INTEGRATOR_VOLT;
-double current_amps_pulse = ts.pulse_dose * charge_per_pulse;
-double current_nA_pulse = current_amps_pulse / (((double) period) * 1e-6f);
-double current_amps_adc = ts.adc_dose / (double) MAX_ADC * charge_per_pulse;
-double current_nA_adc = current_amps_adc / ((double) period * 1e-6f);
-int n = snprintf(buf, sizeof(buf),
-		"[%lu]\n"
-				"          %-15s %-10s\n"
-				"adose     %-15llu %-15.3f\n"
-				"pdose     %-15.3f %-15lld\n" // Исправлены спецификаторы под ваши типы данных
-				"\n"
-				"dev       %.2f%%\n"// Вывод процентов (%% печатает один знак %)
-				"adc/pulse %lld\n\n"
-				"impulse time %lu us\n"
-				"acurrent     %.3f nA\n"
-				"pcurrent     %.3f nA\n"
-				"\n", ts.cnt++, "parrots", "pulses",
-		(unsigned long long) ts.adc_dose,
-		(double) ts.adc_dose / (double) MAX_ADC,
-		(double) ts.pulse_dose * (double) MAX_ADC, (long long) ts.pulse_dose,
-		dev_percent, (long long) adc_per_pulse, period, current_nA_adc * 1e9,
-		current_nA_pulse * 1e9);
-
-print_UART(out_uart, (uint8_t*) buf, n);
-prev_adc = ts.adc_dose;
-}
-
-inline void Read_ADC() {
-//	HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,SET);
-//	HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
-if (HAL_SPI_Receive(&adc_spi, (uint8_t*) &(ts.data), 1, 1000) != HAL_OK) {
-	printf("Error\n");
-	return;
-}
-
-if (ts.start) {
-	switch (dosimeter_mode) {
-	case SYNC_MODE:
-		if (ts.start_stop == false) {
-			//HAL_IWDG_Refresh(&watch_dog_reset);
-			//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin, SET);
-			if (ts.sync_latch_low == true) {
-				if (ts.first_entry) {
-					ts.last_adc = 0;
-					__HAL_TIM_SET_COUNTER(&pulse_cnt, 0);
-					ts.adc_dose = 0;
-					ts.pulse_dose = 0;
-					ts.last_pulses = 0;
-					ts.first_entry = false;
-					return;
-				}
-				ts.sync_latch_low = false;
-			}
-
-			Process_ADC_data_sync(ts.data);
-		} else {
-			if (ts.sync_latch_high) {
-				send_data_sync();
-				ts.last_adc = 0;
-				ts.sync_latch_high = false;
-				ts.first_entry = true;
-			}
-		}
+	switch (state) {
+	case HOLD_ADC:
+	case PRE_INT_HOLD_ADC:
+		// S1 (MCU1_S2) разомкнут (1), S2 сброс (MCU1_S1) разомкнут (1) -> Hold
+		HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
+		HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_SET);
 		break;
-	case SETTINGS_MODE:
-		//HAL_IWDG_Refresh(&watch_dog_reset);
-		Process_ADC_data_for_settings(ts.data);
-		//HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
-		//Start_ADC();
-		//Reset_counters();
+
+	case RESET_ADC:
+		// S1 (MCU1_S2) разомкнут (1), S2 сброс (MCU1_S1) замкнут (0) -> разряд
+		HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
+		HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_RESET);
 		break;
+
+	case START_INTEGRATING:
+		// S1 (MCU1_S2) замкнут (0), S2 сброс (MCU1_S1) разомкнут (1) -> интегрирование
+		HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_RESET);
+		HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_SET);
+		break;
+
+	case CLOSE_BOTH:
+		HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_RESET);
+		HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_RESET);
+		break;
+
 	default:
+		HAL_GPIO_WritePin(MCU1_S2_GPIO_Port, MCU1_S2_Pin, GPIO_PIN_SET);
+		HAL_GPIO_WritePin(MCU1_S1_GPIO_Port, MCU1_S1_Pin, GPIO_PIN_SET);
 		break;
-
 	}
 }
+
+void Start_ADC(void) {
+	HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin, SET);
+	adc_tim->CR1 &= ~TIM_CR1_CEN;
+	adc_tim->CNT = 0;
+	adc_tim->CCER |= TIM_CCER_CC1E;
+	adc_tim->SR = ~TIM_SR_UIF;
+	adc_tim->DIER |= TIM_DIER_UIE;
+	adc_tim->CR1 |= TIM_CR1_CEN;
 }
 
-void _switches() {
-
-HAL_GPIO_WritePin(MCU2_S1_GPIO_Port, MCU2_S1_Pin, SET);
-delay_us(10);
-HAL_GPIO_WritePin(MCU2_S2_GPIO_Port, MCU2_S2_Pin, RESET);
-delay_us(10);
-HAL_GPIO_WritePin(MCU2_S2_GPIO_Port, MCU2_S2_Pin, SET);
-
+void Stop_ADC(void) {
+	HAL_TIM_Base_Stop_IT(&adc_timer);
+	HAL_TIM_PWM_Stop_IT(&adc_timer, adc_channel);
 }
 
-void tx_processing() {
-switch (dosimeter_mode) {
-case SETTINGS_MODE:
-	break;
-case SYNC_MODE:
-	ts.uart_lock = false;
-	break;
-default:
-	break;
+// Безопасно глушит активный такт таймера АЦП, исключая наложение прерывания на SPI1
+void Abort_ADC_Cycle(void) {
+	adc_tim->CR1 &= ~TIM_CR1_CEN;
+	adc_tim->DIER &= ~TIM_DIER_UIE;
+	adc_tim->SR = ~TIM_SR_UIF;
+	ts.adc_ready = false;
 }
-HAL_GPIO_WritePin(UART_RE_DE_GPIO_Port, UART_RE_DE_Pin, RESET);
+
+uint16_t Measure_ADC_Immediate(void) {
+	uint16_t val = 0;
+	Abort_ADC_Cycle(); // Глушим текущий такт АЦП
+	adc_tim->CNT = 0;
+	adc_tim->CCER |= TIM_CCER_CC1E;
+	adc_tim->CR1 |= TIM_CR1_CEN;
+
+	while ((adc_tim->SR & TIM_SR_UIF) == 0) {
+		__NOP();
+	}
+	adc_tim->SR = ~TIM_SR_UIF;
+	__disable_irq();
+	HAL_SPI_Receive(&adc_spi, (uint8_t*) &val, 1, 10);
+	__enable_irq();
+	return val;
+}
+
+void Start_Comparator(void) {
+	// Гарантируем, что сам аппаратный счётчик TIM5 запущен в фоне
+	__HAL_TIM_ENABLE(&pulse_cnt);
+
+	if (ts.rst_mode == 1) {
+		// В режиме отсечки по АЦП полностью запрещаем прерывания от TIM5 в NVIC
+		Stop_Comparator();
+		return;
+	}
+
+	// В режиме отсечки по компаратору (rst_mode == 0) очищаем флаги и включаем прерывание
+	__HAL_TIM_CLEAR_FLAG(&pulse_cnt, TIM_FLAG_TRIGGER | TIM_FLAG_UPDATE);
+	HAL_NVIC_ClearPendingIRQ(pulse_timer_IRQ);
+	__HAL_TIM_ENABLE_IT(&pulse_cnt, TIM_IT_TRIGGER);
+	HAL_NVIC_EnableIRQ(pulse_timer_IRQ);
+}
+
+void Stop_Comparator(void) {
+	// Запрещаем прерывания в периферии таймера и на уровне контроллера NVIC
+	__HAL_TIM_DISABLE_IT(&pulse_cnt, TIM_IT_TRIGGER | TIM_IT_UPDATE);
+	HAL_NVIC_DisableIRQ(pulse_timer_IRQ);
+	__HAL_TIM_CLEAR_FLAG(&pulse_cnt, TIM_FLAG_TRIGGER | TIM_FLAG_UPDATE);
+	HAL_NVIC_ClearPendingIRQ(pulse_timer_IRQ);
+	// Важно: __HAL_TIM_DISABLE(&pulse_cnt) НЕ вызываем, чтобы TIM5->CNT продолжал считать импульсы в фоне!
+}
+
+/* ========================================================================== */
+/*                 СЛОЙ 2: УПРАВЛЕНИЕ ЦИКЛОМ ИНТЕГРИРОВАНИЯ                   */
+/* ========================================================================== */
+
+void Start_Integrator_Processing(void) {
+	Set_ADC_switches(RESET_ADC);
+	delay_us(4);
+
+	Set_ADC_switches(PRE_INT_HOLD_ADC);
+	delay_us(2);
+
+	ts.is_pre_int_measure = true;
+	Start_ADC();
+}
+
+void Stop_Integrator_Processing(void) {
+	Stop_Comparator();
+	Set_ADC_switches(HOLD_ADC);
+	Start_ADC();
+	delay_us(6);
+	Set_ADC_switches(RESET_ADC);
+}
+
+void Reset_Integrator(void) {
+	Stop_Comparator();
+	Set_ADC_switches(RESET_ADC);
+}
+
+uint16_t Restart_Ramp_Cycle(bool measure_peak) {
+	uint16_t peak_adc = 0;
+
+	if (measure_peak) {
+		Set_ADC_switches(HOLD_ADC);
+		delay_us(1);
+		peak_adc = Measure_ADC_Immediate();
+	}
+
+	// 1. Разряд конденсатора (4 мкс)
+	Set_ADC_switches(RESET_ADC);
+	delay_us(4);
+
+	// 2. Успокоение (2 мкс) и замер нового стартового пьедестала ("полки")
+	Set_ADC_switches(PRE_INT_HOLD_ADC);
+	delay_us(2);
+	ts.last_adc = Measure_ADC_Immediate();
+
+	return peak_adc;
+}
+
+/* ========================================================================== */
+/*             СЛОЙ 3: СКОЛЬЗЯЩЕЕ ОКНО И МАТЕМАТИКА ИНТЕГРИРОВАНИЯ             */
+/* ========================================================================== */
+
+void Reset_Moving_Window(void) {
+	win_idx = 0;
+	win_count = 0;
+	win_sum = 0;
+	memset(win_buf, 0, sizeof(win_buf));
+}
+
+static int32_t Update_And_Get_Avg_Delta(int32_t new_delta) {
+	if (new_delta < 0) {
+		new_delta = 0;
+	}
+	uint8_t n = (ts.win_n > 0 && ts.win_n <= MAX_WIN_SIZE) ? ts.win_n : 8;
+
+	if (win_count < n) {
+		win_buf[win_idx] = new_delta;
+		win_sum += new_delta;
+		win_idx = (win_idx + 1) % n;
+		win_count++;
+	} else {
+		win_sum -= win_buf[win_idx];
+		win_buf[win_idx] = new_delta;
+		win_sum += new_delta;
+		win_idx = (win_idx + 1) % n;
+	}
+	return (int32_t) (win_sum / (int64_t) win_count);
+}
+
+/* Единая функция расчёта шага дозы и предиктивной отсечки для всех режимов */
+static int32_t Accumulate_And_Check_Reset(uint16_t data) {
+	__disable_irq();
+	// Если за время между срабатыванием TIM2 и входом сюда сработал компаратор,
+	// этот отсчёт относится к уже завершённой пиле — игнорируем его
+	if (ts.comparator_triggered) {
+		ts.comparator_triggered = false;
+		__enable_irq();
+		return 0;
+	}
+
+	int32_t delta_adc = (int32_t) data - (int32_t) ts.last_adc;
+	if (delta_adc < 0) {
+		delta_adc = 0; // Отрицательный скачок означает сброс пилы, не прибавляем весь код data!
+	}
+
+	ts.adc_dose += (int64_t) delta_adc;
+	ts.last_adc = data;
+	__enable_irq();
+
+	if (ts.arr_en && k < 10000) {
+		test_arr[k++] = ts.adc_dose;
+	}
+
+	// 2. Проверяем целевую дозу (высший приоритет)
+	if (ts.target_dose_en && ts.target_dose > 0
+			&& ts.adc_dose >= ts.target_dose) {
+		ts.target_reached = true;
+	}
+
+	// 3. Предиктивный сброс по АЦП (если выбран rst_mode == 1)
+	// ВАЖНО: Reset_Ramp_By_ADC() сам обновит ts.last_adc новым нулём,
+	// поэтому после вызова этой функции ts.last_adc больше не трогаем!
+	if (ts.rst_mode == 1 && !ts.target_reached && !ts.stop_sync) {
+		int32_t avg_delta = Update_And_Get_Avg_Delta(delta_adc);
+		int32_t thresh_code = (int32_t) ((INTEGRATOR_COMP_VOLT
+				/ INTEGRATOR_ADC_VOLT) * (float) MAX_ADC);
+		if (((int32_t) data + avg_delta) >= thresh_code) {
+			Restart_Ramp_Cycle(false);
+			Set_ADC_switches(START_INTEGRATING);
+		}
+	}
+
+	return delta_adc;
 }
 
 void Process_ADC_data_sync(uint16_t data) {
-ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
-uint32_t delta_pulses = ts.pulses - ts.last_pulses;
+	ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
+	ts.temp_pulses = ts.pulses - ts.last_pulses;
+	ts.last_pulses = ts.pulses;
+	ts.pulse_dose = ts.pulses;
 
-ts.last_pulses = ts.pulses;
-
-int32_t delta_adc = 0;
-
-delta_adc = (int32_t) data - (int32_t) ts.last_adc;
-ts.adc_dose += (int64_t) delta_adc;
-
-ts.last_adc = data;
-// эталон по импульсам
-ts.pulse_dose = ts.pulses;
-
-ts.temp_pulses = delta_pulses;
-ts.temp_adc = delta_adc;
-if(ts.comparator_triggered == true){
-	ts.last_adc = 0;
-}
-
+	ts.temp_adc = Accumulate_And_Check_Reset(data);
 }
 
 void Process_ADC_data_for_settings(uint16_t data) {
-ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
+	ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
+	ts.last_pulses = ts.pulses;
+	ts.pulse_dose = ts.pulses;
 
-ts.last_pulses = ts.pulses;
-int32_t delta_adc = 0;
+	ts.temp_adc = Accumulate_And_Check_Reset(data);
+	uint32_t comp_code =
+			(uint32_t) ((INTEGRATOR_COMP_VOLT / INTEGRATOR_ADC_VOLT)
+					* (float) MAX_ADC);
+	ts.temp_dose = (uint64_t) ts.pulses * comp_code;
 
+	ts.mix_dose = ts.temp_dose + data;
 
-delta_adc = (int32_t) data - (int32_t) ts.last_adc;
-
-ts.adc_dose += delta_adc;
-// эталон по импульсам
-ts.temp_dose = (uint64_t) ts.pulses * MAX_ADC;
-ts.pulse_dose = ts.pulses;
-// mix
-ts.mix_dose = ts.temp_dose + data;
-
-ts.last_adc = data;
-
-// эталон по импульсам
-ts.temp_dose = (uint64_t) ts.pulses * MAX_ADC;
-ts.pulse_dose = ts.pulses;
-// mix
-ts.mix_dose = ts.temp_dose + data;
-if (dosimeter_mode == SETTINGS_MODE && ts.first_entry == true) {
-	if ((HAL_GetTick() - ts.start_tick) >= ts.time_update) {
-		send_data_test();
-		ts.start_tick = HAL_GetTick();
-	}
-}
-if(ts.comparator_triggered == true){
-	ts.last_adc = 0;
-}
-}
-
-void Process_ADC_data_for_test(uint16_t data) {
-ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
-uint32_t delta_pulses = ts.pulses - ts.last_pulses;
-
-ts.last_pulses = ts.pulses;
-
-int32_t delta_adc = 0;
-
-if (delta_pulses > 0) {
-	// импульс был — считаем путь через сброс (если data <= last)
-	// или через сброс + рост (если data > last)
-	delta_adc = (int32_t) delta_pulses * (int32_t) MAX_ADC
-			- (int32_t) ts.last_adc + (int32_t) data;
-	// ↑ это работает в ОБОИХ случаях, если импульс ровно один
-	//   (при data > last путь = MAX - last + data, всё верно)
-} else {
-	// импульса не было — либо нормальный рост, либо шум
-	if (data >= ts.last_adc) {
-		delta_adc = (int32_t) data - (int32_t) ts.last_adc;
-	} else {
-		//delta_adc = 0;   // падение без импульса = шум
-		delta_adc = (int32_t) data - (int32_t) ts.last_adc;
+	if (dosimeter_mode == SETTINGS_MODE && ts.first_entry == true) {
+		if ((HAL_GetTick() - ts.start_tick) >= ts.time_update) {
+			send_data_test();
+			ts.start_tick = HAL_GetTick();
+		}
 	}
 }
 
-ts.adc_dose += delta_adc;
-// эталон по импульсам
-ts.temp_dose = (uint64_t) ts.pulses * MAX_ADC;
-ts.pulse_dose = ts.pulses;
-// mix
-ts.mix_dose = ts.temp_dose + data;
+/* ========================================================================== */
+/*                 СЛОЙ 4: СТАТИСТИКА, ТЕЛЕМЕТРИЯ И ПРОТОКОЛ                  */
+/* ========================================================================== */
 
-ts.last_adc = data;
-if (dosimeter_mode == SETTINGS_MODE) {
-	if ((HAL_GetTick() - ts.start_tick) >= ts.time_update) {
-		send_data_test();
-		ts.start_tick = HAL_GetTick();
+static int append_stats_10(char *dst, size_t max_len, double new_val,
+bool reset) {
+	static double samples[10];
+	static int idx = 0;
+
+	if (reset) {
+		idx = 0;
+		return 0;
+	}
+
+	samples[idx++] = new_val;
+	if (idx < 10) {
+		return 0;
+	}
+
+	double min_v = samples[0], max_v = samples[0], sum = 0.0;
+	for (int i = 0; i < 10; i++) {
+		if (samples[i] < min_v)
+			min_v = samples[i];
+		if (samples[i] > max_v)
+			max_v = samples[i];
+		sum += samples[i];
+	}
+
+	double mean = sum / 10.0;
+	double pp = max_v - min_v;
+	double pp_pct = (mean != 0.0) ? (pp / fabs(mean)) * 100.0 : 0.0;
+	double sq_sum = 0.0;
+	for (int i = 0; i < 10; i++) {
+		double diff = samples[i] - mean;
+		sq_sum += diff * diff;
+	}
+	double sigma = sqrt(sq_sum / 10.0);
+	double sigma_pct = (mean != 0.0) ? (sigma / fabs(mean)) * 100.0 : 0.0;
+	idx = 0;
+
+	return snprintf(dst, max_len, "--- STATS (10 samples) ---\n"
+			"Mean:  %.3f\n"
+			"P-P:   %.3f (%.2f%%)\n"
+			"Gauss: %.3f (%.2f%%)\n"
+			"--------------------------\n", mean, pp, pp_pct, sigma, sigma_pct);
+}
+
+void Reset_Stats(void) {
+	append_stats_10(NULL, 0, 0.0, true);
+}
+
+void send_data_test(void) {
+	uint32_t pulses_sec = ts.pulses - ts.last_pulses_sec;
+	int64_t adc_sec = (int64_t) ts.adc_dose - ts.last_adc_sec;
+	ts.last_pulses_sec = ts.pulses;
+	ts.last_adc_sec = (int64_t) ts.adc_dose;
+
+	int64_t adc_per_pulse =
+			(pulses_sec > 0) ? (adc_sec / (int64_t) pulses_sec) : 0;
+
+	double dt_sec =
+			(ts.time_update > 0) ? ((double) ts.time_update * 1e-3) : 1.0;
+	double q_full_adc = CAPACITOR * 1e-12 * INTEGRATOR_ADC_VOLT;
+	double q_per_pulse = CAPACITOR * 1e-12 * INTEGRATOR_COMP_VOLT;
+	double comp_code = (double) MAX_ADC
+			* (INTEGRATOR_COMP_VOLT / INTEGRATOR_ADC_VOLT);
+
+	double pdose_parrots = (double) ts.pulses * comp_code;
+	double mdose_parrots = pdose_parrots + (double) ts.data;
+	uint32_t mix_rem = (uint32_t) ts.data;
+
+	double current_nA_pulse = ((pulses_sec * q_per_pulse) / dt_sec) * 1e9;
+	double current_nA_adc = (((adc_sec / (double) MAX_ADC) * q_full_adc)
+			/ dt_sec) * 1e9;
+
+	int n = snprintf(buf, sizeof(buf), "[%lu]\n"
+			"          %-15s %-10s\n"
+			"adose     %-15llu %-15.3f\n"
+			"pdose     %-15.3f %-15lu\n"
+			"mdose     %-15.3f %-15.3f\n\n"
+			"pulses/int  %lu\n"
+			"adc/int     %lld\n"
+			"adc/pulse   %lld\n"
+			"mix_rem     %lu\n\n"
+			"acurrent     %f nA\n"
+			"pcurrent     %f nA\n\n", ts.cnt++, "parrots", "pulses",
+			ts.adc_dose,
+			(comp_code > 0.0) ? ((double) ts.adc_dose / comp_code) : 0.0,
+			pdose_parrots, (unsigned long) ts.pulses, mdose_parrots,
+			(comp_code > 0.0) ? (mdose_parrots / comp_code) : 0.0, pulses_sec,
+			(long long) adc_sec, (long long) adc_per_pulse,
+			(unsigned long) mix_rem, current_nA_adc, current_nA_pulse);
+
+	if (n > 0 && n < (int) sizeof(buf) - 1) {
+		n += append_stats_10(buf + n, sizeof(buf) - n, (double) adc_sec, false);
+	}
+	if (ts.arr_en && n > 0 && n < (int) sizeof(buf) - 32) {
+		n += snprintf(buf + n, sizeof(buf) - n, "array (%d): ", k);
+		for (int i = 0; i < k && n < (int) sizeof(buf) - 16; i++) {
+			n += snprintf(buf + n, sizeof(buf) - n, "%lld ",
+					(long long) test_arr[i]);
+		}
+		n += snprintf(buf + n, sizeof(buf) - n, "\n");
+	}
+	k = 0;
+	print_UART(out_uart, (uint8_t*) buf, n);
+}
+
+void send_data_sync(void) {
+	int64_t adc_per_pulse =
+			(ts.pulse_dose > 0) ? (ts.adc_dose / (int64_t) ts.pulse_dose) : 0;
+	double comp_code = (double) MAX_ADC
+			* (INTEGRATOR_COMP_VOLT / INTEGRATOR_ADC_VOLT);
+	double pdose_parrots = (double) ts.pulse_dose * comp_code;
+
+	static int64_t prev_adc = 0;
+	double dev_percent =
+			(prev_adc > 0) ?
+					(((double) ((int64_t) ts.adc_dose - prev_adc)
+							/ (double) prev_adc) * 100.0) :
+					0.0;
+	prev_adc = (int64_t) ts.adc_dose;
+
+	uint32_t period = Processing_Timer(false, &tim.spot);
+	double dt_sec = (period > 0) ? ((double) period * 1e-6) : 1e-6;
+	double q_full_adc = CAPACITOR * 1e-12 * INTEGRATOR_ADC_VOLT;
+	double q_per_pulse = CAPACITOR * 1e-12 * INTEGRATOR_COMP_VOLT;
+
+	double current_amps_pulse = (ts.pulse_dose * q_per_pulse) / dt_sec;
+	double current_amps_adc = ((ts.adc_dose / (double) MAX_ADC) * q_full_adc)
+			/ dt_sec;
+
+	int n = snprintf(buf, sizeof(buf), "[%lu]\n"
+			"          %-15s %-10s\n"
+			"adose     %-15llu %-15.3f\n"
+			"pdose     %-15.3f %-15lld\n\n"
+			"dev       %.2f%%\n"
+			"adc/pulse %lld\n\n"
+			"impulse time %lu us\n"
+			"acurrent     %.3f nA\n"
+			"pcurrent     %.3f nA\n\n", ts.cnt++, "parrots", "pulses",
+			(long long) ts.adc_dose,
+			(comp_code > 0.0) ? ((double) ts.adc_dose / comp_code) : 0.0,
+			pdose_parrots, (long long) ts.pulse_dose, dev_percent,
+			(long long) adc_per_pulse, period, current_amps_adc * 1e9,
+			current_amps_pulse * 1e9);
+
+	if (n > 0 && n < (int) sizeof(buf) - 1) {
+		n += append_stats_10(buf + n, sizeof(buf) - n, (double) ts.adc_dose,
+		false);
+	}
+	if (ts.arr_en && n > 0 && n < (int) sizeof(buf) - 32) {
+		n += snprintf(buf + n, sizeof(buf) - n, "array (%d): ", k);
+		for (int i = 0; i < k && n < (int) sizeof(buf) - 16; i++) {
+			n += snprintf(buf + n, sizeof(buf) - n, "%lld ",
+					(long long) test_arr[i]);
+		}
+		n += snprintf(buf + n, sizeof(buf) - n, "\n");
+	}
+	k = 0;
+	print_UART(out_uart, (uint8_t*) buf, n);
+}
+
+inline void Read_ADC(void) {
+	__disable_irq();
+	HAL_StatusTypeDef status = HAL_SPI_Receive(&adc_spi, (uint8_t*) &(ts.data),
+			1, 10);
+	__enable_irq();
+	if (status != HAL_OK) {
+		return;
+	}
+	if (!ts.start)
+		return;
+	switch (dosimeter_mode) {
+	case SYNC_MODE:
+		if (ts.start_stop == false) {
+			ts.sync_latch_low = false;
+			Process_ADC_data_sync(ts.data);
+		}
+		break;
+	case SETTINGS_MODE:
+		Process_ADC_data_for_settings(ts.data);
+		break;
+	default:
+		break;
 	}
 }
+void dose_parse_data(uint8_t *data) {
+	switch (*data) {
+	case 1:
+		dosimeter_mode = SYNC_MODE;
+		ts.sync_latch_low = false;
+		break;
+	case 0:
+		dosimeter_mode = SETTINGS_MODE;
+		ts.sync_latch_high = false;
+		break;
+	}
 }
-
+void tx_processing(void) {
+	ts.uart_lock = false;
+	HAL_GPIO_WritePin(UART_RE_DE_GPIO_Port, UART_RE_DE_Pin, RESET);
+}

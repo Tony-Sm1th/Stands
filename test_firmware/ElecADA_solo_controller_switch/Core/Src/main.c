@@ -130,10 +130,10 @@ int main(void) {
 	MX_TIM5_Init();
 	MX_FATFS_Init();
 	/* USER CODE BEGIN 2 */
-	USART_net_init(&out_uart);
+	USART_net_init(out_uart);
 	USART_set_parse_func(string_parse);
 //	HAL_UART_Receive_IT(&spiu_uart, &rx_buf, 1);
-	HAL_UART_Receive_IT(&out_uart, (uint8_t*) str, 1);
+	HAL_UART_Receive_IT(out_uart, (uint8_t*) str, 1);
 
 	DWT_Init();
 
@@ -144,6 +144,7 @@ int main(void) {
 	HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, RESET);
 
 	printf("[INFO] START F7\n");
+
 	//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
 
 //	FRESULT fr = Mount_SD_Card();
@@ -151,82 +152,125 @@ int main(void) {
 //		printf("[WARN] SD card not available, continuing without SD\n");
 //		sd_manager.is_ready = false;
 //	}
+	HAL_TIM_Base_Start(&pulse_cnt_ovf);
 
+	//HAL_TIM_Base_Start_IT(&pulse_cnt);
+	HAL_TIM_Base_Start(&pulse_cnt);
 	/* USER CODE END 2 */
 
 	/* Infinite loop */
 	/* USER CODE BEGIN WHILE */
-
-	//Start_ADC();
-	HAL_TIM_Base_Start(&pulse_cnt_ovf);
-
-	HAL_TIM_Base_Start_IT(&pulse_cnt);
-	//Start_Comparator();
-
-	/* Infinite loop */
-	/* USER CODE BEGIN WHILE */
 	while (1) {
-		/* USER CODE END WHILE */
+		// 0. Мгновенная отсечка при достижении целевой дозы (если включено tdose_en:1)
+		if (ts.start && ts.target_reached) {
+			Stop_Comparator();
+			Abort_ADC_Cycle();
+			Set_ADC_switches(HOLD_ADC);
+			Stop_ADC();
 
-		/* USER CODE BEGIN 3 */
-//		HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
-		//delay_us(500);
-		//HAL_IWDG_Refresh(&watch_dog_reset);
-//		if (ts.start) {
-		// 2. АЦП закончил преобразование -> читаем данные и запускаем новый цикл
-		/////
-		if (ts.adc_ready) {
-			if (ts.stop_sync != true) {
-				//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin, RESET);
-				ts.adc_ready = false;
+			if (dosimeter_mode == SYNC_MODE) {
+				ts.sync_window_active = false;
+				ts.start_stop = true;
+				ts.sync_latch_high = true;
+				send_data_sync();
+				HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, RESET);
+			} else {
+				send_data_test();
+				ts.start = false;
+			}
 
-				//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
+			Set_ADC_switches(RESET_ADC);
+			Reset_Moving_Window();
+			ts.last_adc = 0;
+			ts.sync_latch_high = false;
+			ts.first_entry = true;
+			ts.is_pre_int_measure = false;
+			ts.target_reached = false;
+			ts.comparator_triggered = false;
+			ts.stop_sync = false;
+		}
+
+		// 1. Проверка принудительного окончания в режиме SYNC по времени swin
+		if (ts.start && dosimeter_mode == SYNC_MODE && ts.sync_window_active) {
+			if (ts.sync_window_us > 0
+					&& Processing_Timer(false, &tim.spot)
+							>= ts.sync_window_us) {
+				ts.sync_window_active = false;
+				ts.start_stop = true;
+				ts.sync_latch_high = true;
+				ts.stop_sync = true;
+			}
+		}
+
+		// 2. Завершение окна SYNC (переход в точку B по таймеру swin или заднему фронту)
+		if (ts.stop_sync) {
+			Stop_Comparator();
+			Abort_ADC_Cycle(); // Глушим текущий такт АЦП
+			// 1. Замораживаем остаток пилы в точке (B) БЕЗ сброса!
+			Set_ADC_switches(HOLD_ADC);
+			delay_us(2);
+
+			// 2. Считываем точку (B) и прибавляем чистый остаток от последней "полки" ts.last_adc
+			if (!ts.is_pre_int_measure) {
+				uint16_t final_adc = Measure_ADC_Immediate();
+				if (final_adc >= ts.last_adc) {
+					ts.adc_dose += (int64_t) (final_adc - ts.last_adc);
+				}
+			}
+
+			// 3. Отправляем итоговый результат в UART
+			send_data_sync();
+			ts.sync_latch_high = false;
+
+			// 4. Теперь (когда всё посчитано и отправлено) сбрасываем интегратор к следующему импульсу
+			Stop_ADC();
+			Set_ADC_switches(RESET_ADC);
+			Reset_Moving_Window();
+
+			ts.last_adc = 0;
+			ts.sync_latch_high = false;
+			ts.first_entry = true;
+			ts.is_pre_int_measure = false;
+			ts.comparator_triggered = false;
+			ts.stop_sync = false;
+		}
+
+		// 3. Непрерывный цикл АЦП (точка A -> шаги пилы -> точка B)
+		__disable_irq();
+		bool ready = ts.adc_ready && !ts.stop_sync;
+		if (ready) {
+			ts.adc_ready = false;
+		}
+		__enable_irq();
+
+		if (ready) {
+			if (ts.is_pre_int_measure) {
+				__disable_irq();
+				HAL_SPI_Receive(&adc_spi, (uint8_t*) &(ts.data), 1, 10);
+				ts.last_adc = ts.data;
+				ts.is_pre_int_measure = false;
+				__enable_irq();
+
+				Set_ADC_switches(START_INTEGRATING);
+				Start_Comparator();
+				Start_ADC();
+			} else {
 				Read_ADC();
 
-				if (!ts.comparator_triggered) {
+				bool keep_running = ts.start && !ts.target_reached
+						&& (dosimeter_mode == SETTINGS_MODE
+								|| ts.sync_window_active);
+				if (keep_running) {
 					Start_ADC();
 				} else {
-					Start_Integrator_Processing(); // Здесь сбрасывается ключ и ВКЛЮЧАЕТСЯ компаратор
-					ts.comparator_triggered = false;
+					Stop_ADC();
 				}
 			}
 		}
 
-		if (ts.stop_sync) {
-			if (ts.comparator_triggered) {
-				ts.comparator_triggered = false;
-			} else {
-				Stop_Comparator();
-				Set_ADC_switches(HOLD_ADC);
-				Read_ADC();
-				//delay_us(3);
+		/* USER CODE END WHILE */
 
-				Set_ADC_switches(CLOSE_BOTH);
-				//Set_ADC_switches(RESET_ADC);
-			}
-			ts.adc_ready = false;
-			ts.stop_sync = false;
-		}
-
-//			if (ts.comparator_triggered) {
-//				HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
-//				Start_Integrator_Processing(); // Здесь сбрасывается ключ и ВКЛЮЧАЕТСЯ компаратор
-//				ts.comparator_triggered = false;
-//			}
-//		}
-
-		/////
-//		}
-//			if (ts.comparator_triggered) {
-//				ts.comparator_triggered = false;
-//				Stop_Integrator_Processing();
-//				//Start_Comparator();
-//			}
-
-//		if((ts.pulses - ts.last_pulses) >0){
-//			Start_ADC();
-//		}
-
+		/* USER CODE BEGIN 3 */
 	}
 	/* USER CODE END 3 */
 }
@@ -371,7 +415,7 @@ static void MX_TIM2_Init(void) {
 	htim2.Instance = TIM2;
 	htim2.Init.Prescaler = 107;
 	htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
-	htim2.Init.Period = 4;
+	htim2.Init.Period = 2;
 	htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
 	htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
 	if (HAL_TIM_Base_Init(&htim2) != HAL_OK) {
@@ -632,8 +676,8 @@ static void MX_GPIO_Init(void) {
 			GPIO_PIN_RESET);
 
 	/*Configure GPIO pin Output Level */
-	HAL_GPIO_WritePin(USB_PowerSwitchOn_GPIO_Port,
-	USB_PowerSwitchOn_Pin, GPIO_PIN_RESET);
+	HAL_GPIO_WritePin(USB_PowerSwitchOn_GPIO_Port, USB_PowerSwitchOn_Pin,
+			GPIO_PIN_RESET);
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(UART_RE_DE_GPIO_Port, UART_RE_DE_Pin, GPIO_PIN_RESET);
@@ -821,15 +865,17 @@ int _write(int file, char *ptr, int len) {
 }
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
-	if (huart == &out_uart) {
+	if (huart == out_uart) {
+		while (__HAL_UART_GET_FLAG(huart, UART_FLAG_TC) == RESET) {
+			__NOP();
+		}
 		ts.uart_lock = false;
 		tx_processing();
-
 	}
 }
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
-	if (huart == &out_uart) {
+	if (huart == out_uart) {
 		USART_cmd_RxCpltCallback();
 	}
 }
@@ -882,12 +928,40 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
 
 void HAL_TIM_TriggerCallback(TIM_HandleTypeDef *htim) {
 	if (htim == &pulse_cnt) {
-		//Stop_Comparator();
-		Stop_Integrator_Processing();
-		// 2. Ваша полезная логика
+		if (ts.rst_mode == 1) {
+			Stop_Comparator();
+			return;
+		}
+		Stop_Comparator();
+		Abort_ADC_Cycle(); // Глушим текущий такт АЦП
 		ts.comparator_triggered = true;
 
-		// uint32_t current_ticks = TIM5->CNT; // здесь будет точное значение без лишних тиков
+		// 1. Замеряем пик, сбрасываем конденсатор и обновляем стартовую "полку" ts.last_adc
+		uint16_t old_base = ts.last_adc;
+		uint16_t peak_adc = Restart_Ramp_Cycle(true);
+		if (peak_adc > old_base) {
+			ts.adc_dose += (int64_t) (peak_adc - old_base);
+		}
+
+		// Обновляем счётчик импульсов компаратора
+		ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
+		ts.pulse_dose = ts.pulses;
+
+		// 2. Мгновенная проверка достижения целевой дозы прямо на пике
+		if (ts.target_dose_en && ts.target_dose > 0
+				&& ts.adc_dose >= ts.target_dose) {
+			ts.target_reached = true;
+		}
+
+		// 3. Возвращаем в интегрирование и перезапускаем такт АЦП только если окно активно
+		if (ts.start && !ts.stop_sync && !ts.target_reached
+				&& (dosimeter_mode == SETTINGS_MODE || ts.sync_window_active)) {
+			Set_ADC_switches(START_INTEGRATING);
+			Start_Comparator();
+			Start_ADC();
+		} else {
+			Set_ADC_switches(HOLD_ADC);
+		}
 	}
 }
 
@@ -895,27 +969,40 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 	if (GPIO_Pin == L_START_STOP_Pin) {
 		if (HAL_GPIO_ReadPin(L_START_STOP_GPIO_Port, L_START_STOP_Pin)
 				== GPIO_PIN_RESET) {
+			// Не начинаем новое окно, пока не обработано завершение предыдущего или окно уже идёт
+			if (ts.sync_window_active || ts.stop_sync) {
+				return;
+			}
 			ts.stop_sync = false;
+			ts.sync_window_active = true;
+
+			__HAL_TIM_SET_COUNTER(&pulse_cnt, 0);
+			ts.adc_dose = 0;
+			ts.pulse_dose = 0;
+			ts.last_pulses = 0;
+			ts.last_adc = 0;
+			ts.first_entry = false;
+			ts.target_reached = false;
+
 			Processing_Timer(true, &tim.spot);
 			Start_Integrator_Processing();
 			ts.start_stop = false;
 			ts.sync_latch_low = true;
 			HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, SET);
-
-		} else {
+		} else if (ts.sync_window_active && ts.sync_window_us == 0) {
+			// Защита от дребезга на фронте: минимальная длительность импульса > 10 мкс
+			if (Processing_Timer(false, &tim.spot) < 10) {
+				return;
+			}
+			ts.sync_window_active = false;
 			ts.start_stop = true;
 			ts.sync_latch_high = true;
 			ts.stop_sync = true;
 			HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, RESET);
-			//Set_ADC_switches(HOLD_ADC);
-
-
-			//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,REET);
-			//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
-
 		}
 	}
 }
+
 
 //HAL_StatusTypeDef HAL_SD_InitCard_FIX(SD_HandleTypeDef *hsd) {
 //	HAL_StatusTypeDef status;

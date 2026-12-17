@@ -19,10 +19,10 @@
 
 #define IC_FIRMWARE_VERSION "10.04.26"
 
-extern UART_HandleTypeDef huart3;
-#define out_uart huart7
-
 extern UART_HandleTypeDef huart7;
+#define out_uart (&huart7)
+
+extern UART_HandleTypeDef huart3;
 #define spiu_uart huart3
 
 extern TIM_HandleTypeDef htim5;
@@ -52,6 +52,6 @@ extern SD_HandleTypeDef hsd1;
 #define pulse_timer_IRQ	TIM5_IRQn
 uint32_t Processing_Timer(bool sw, volatile uint32_t *pTimer);
 
-void print_UART(UART_HandleTypeDef p_uart, const uint8_t *buf, size_t len);
+void print_UART(UART_HandleTypeDef *p_uart, const uint8_t *buf, size_t len);
 
 #endif /* INC_COMMON_H_ */

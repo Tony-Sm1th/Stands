@@ -1,0 +1,472 @@
+[790]
+          parrots         pulses    
+adose     519158072312    7921844.393    
+pdose     519158046540    7921844.000    
+mdose     519158072312    7921844.393    
+
+pulses/sec  8567
+adc/sec     561451574
+adc/pulse   65536
+mix_rem     25772
+
+acurrent     428.360099 nA
+pcurrent     428.350006 nA
+
+[791]
+          parrots         pulses    
+adose     519719608899    7930412.892    
+pdose     519719550420    7930412.000    
+mdose     519719608899    7930412.892    
+
+pulses/sec  8568
+adc/sec     561536587
+adc/pulse   65538
+mix_rem     58479
+
+acurrent     428.424960 nA
+pcurrent     428.400006 nA
+
+[792]
+          parrots         pulses    
+adose     520281022796    7938979.519    
+pdose     520280988765    7938979.000    
+mdose     520281022796    7938979.519    
+
+pulses/sec  8567
+adc/sec     561413897
+adc/pulse   65532
+mix_rem     34031
+
+acurrent     428.331353 nA
+pcurrent     428.350006 nA
+
+[793]
+          parrots         pulses    
+adose     520842470021    7947546.655    
+pdose     520842427110    7947546.000    
+mdose     520842470021    7947546.655    
+
+pulses/sec  8567
+adc/sec     561447225
+adc/pulse   65536
+mix_rem     42911
+
+acurrent     428.356781 nA
+pcurrent     428.350006 nA
+
+[794]
+          parrots         pulses    
+adose     521403964765    7956114.515    
+pdose     521403930990    7956114.000    
+mdose     521403964765    7956114.515    
+
+pulses/sec  8568
+adc/sec     561494744
+adc/pulse   65533
+mix_rem     33775
+
+acurrent     428.393035 nA
+pcurrent     428.400006 nA
+
+[795]
+          parrots         pulses    
+adose     521965448500    7964682.208    
+pdose     521965434870    7964682.000    
+mdose     521965448500    7964682.208    
+
+pulses/sec  8568
+adc/sec     561483735
+adc/pulse   65532
+mix_rem     13630
+
+acurrent     428.384636 nA
+pcurrent     428.400006 nA
+
+[796]
+          parrots         pulses    
+adose     522526894494    7973249.325    
+pdose     522526873215    7973249.000    
+mdose     522526894494    7973249.325    
+
+pulses/sec  8567
+adc/sec     561445994
+adc/pulse   65535
+mix_rem     21279
+
+acurrent     428.355842 nA
+pcurrent     428.350006 nA
+
+[797]
+          parrots         pulses    
+adose     523088384389    7981817.111    
+pdose     523088377095    7981817.000    
+mdose     523088384389    7981817.111    
+
+pulses/sec  8568
+adc/sec     561489895
+adc/pulse   65533
+mix_rem     7294
+
+acurrent     428.389336 nA
+pcurrent     428.400006 nA
+
+[798]
+          parrots         pulses    
+adose     523649932542    7990385.787    
+pdose     523649880975    7990385.000    
+mdose     523649932542    7990385.787    
+
+pulses/sec  8568
+adc/sec     561548153
+adc/pulse   65540
+mix_rem     51567
+
+acurrent     428.433784 nA
+pcurrent     428.400006 nA
+
+[799]
+          parrots         pulses    
+adose     524211320977    7998952.025    
+pdose     524211319320    7998952.000    
+mdose     524211320977    7998952.025    
+
+pulses/sec  8567
+adc/sec     561388435
+adc/pulse   65529
+mix_rem     1657
+
+acurrent     428.311927 nA
+pcurrent     428.350006 nA
+
+[800]
+          parrots         pulses    
+adose     524772805039    8007519.723    
+pdose     524772757665    8007519.000    
+mdose     524772805039    8007519.723    
+
+pulses/sec  8567
+adc/sec     561484062
+adc/pulse   65540
+mix_rem     47374
+
+acurrent     428.384886 nA
+pcurrent     428.350006 nA
+
+
+
+
+
+[1290]
+          parrots         pulses    
+adose     885804397123    13516508.692   
+pdose     885804351780    13516508.000   
+mdose     885804397123    13516508.692   
+
+pulses/sec  50825
+adc/sec     3330845351
+adc/pulse   65535
+mix_rem     45343
+
+acurrent     2541.272141 nA
+pcurrent     2541.250034 nA
+
+[1291]
+          parrots         pulses    
+adose     889135004573    13567330.504   
+pdose     889134971550    13567330.000   
+mdose     889135004573    13567330.504   
+
+pulses/sec  50822
+adc/sec     3330607450
+adc/pulse   65534
+mix_rem     33023
+
+acurrent     2541.090634 nA
+pcurrent     2541.100034 nA
+
+[1292]
+          parrots         pulses    
+adose     892465816580    13618155.437   
+pdose     892465787925    13618155.000   
+mdose     892465816580    13618155.437   
+
+pulses/sec  50825
+adc/sec     3330812007
+adc/pulse   65534
+mix_rem     28655
+
+acurrent     2541.246701 nA
+pcurrent     2541.250034 nA
+
+[1293]
+          parrots         pulses    
+adose     895796639227    13668980.533   
+pdose     895796604300    13668980.000   
+mdose     895796639227    13668980.533   
+
+pulses/sec  50825
+adc/sec     3330822647
+adc/pulse   65535
+mix_rem     34927
+
+acurrent     2541.254819 nA
+pcurrent     2541.250034 nA
+
+[1294]
+          parrots         pulses    
+adose     899127253541    13719802.450   
+pdose     899127224070    13719802.000   
+mdose     899127253541    13719802.450   
+
+pulses/sec  50822
+adc/sec     3330614314
+adc/pulse   65534
+mix_rem     29471
+
+acurrent     2541.095871 nA
+pcurrent     2541.100034 nA
+
+[1295]
+          parrots         pulses    
+adose     902458089820    13770627.753   
+pdose     902458040445    13770627.000   
+mdose     902458089820    13770627.753   
+
+pulses/sec  50825
+adc/sec     3330836279
+adc/pulse   65535
+mix_rem     49375
+
+acurrent     2541.265220 nA
+pcurrent     2541.250034 nA
+
+[1296]
+          parrots         pulses    
+adose     905788977954    13821453.848   
+pdose     905788922355    13821453.000   
+mdose     905788977954    13821453.848   
+
+pulses/sec  50826
+adc/sec     3330888134
+adc/pulse   65535
+mix_rem     55599
+
+acurrent     2541.304783 nA
+pcurrent     2541.300034 nA
+
+[1297]
+          parrots         pulses    
+adose     909119550252    13872275.124   
+pdose     909119542125    13872275.000   
+mdose     909119550252    13872275.124   
+
+pulses/sec  50822
+adc/sec     3330572298
+adc/pulse   65534
+mix_rem     8127
+
+acurrent     2541.063815 nA
+pcurrent     2541.100034 nA
+
+[1298]
+          parrots         pulses    
+adose     912450369374    13923100.166   
+pdose     912450358500    13923100.000   
+mdose     912450369374    13923100.166   
+
+pulses/sec  50825
+adc/sec     3330819122
+adc/pulse   65535
+mix_rem     10874
+
+acurrent     2541.252130 nA
+pcurrent     2541.250034 nA
+
+[1299]
+          parrots         pulses    
+adose     915781196250    13973925.326   
+pdose     915781174875    13973925.000   
+mdose     915781196250    13973925.326   
+
+pulses/sec  50825
+adc/sec     3330826876
+adc/pulse   65535
+mix_rem     21375
+
+acurrent     2541.258046 nA
+pcurrent     2541.250034 nA
+
+[1300]
+          parrots         pulses    
+adose     919111815876    14024747.324   
+pdose     919111794645    14024747.000   
+mdose     919111815876    14024747.324   
+
+pulses/sec  50822
+adc/sec     3330619626
+adc/pulse   65534
+mix_rem     21231
+
+acurrent     2541.099924 nA
+pcurrent     2541.100034 nA
+
+
+
+
+
+
+[1660]
+          parrots         pulses    
+adose     1015548187231   15496272.026   
+pdose     1015548185520   15496272.000   
+mdose     1015548187231   15496272.026   
+
+pulses/sec  174
+adc/sec     11352947
+adc/pulse   65246
+mix_rem     1711
+
+acurrent     8.661743 nA
+pcurrent     8.700000 nA
+
+[1661]
+          parrots         pulses    
+adose     1015559533163   15496445.154   
+pdose     1015559523075   15496445.000   
+mdose     1015559533163   15496445.154   
+
+pulses/sec  173
+adc/sec     11345932
+adc/pulse   65583
+mix_rem     10088
+
+acurrent     8.656391 nA
+pcurrent     8.650000 nA
+
+[1662]
+          parrots         pulses    
+adose     1015570877524   15496618.258   
+pdose     1015570860630   15496618.000   
+mdose     1015570877524   15496618.258   
+
+pulses/sec  173
+adc/sec     11344361
+adc/pulse   65574
+mix_rem     16894
+
+acurrent     8.655193 nA
+pcurrent     8.650000 nA
+
+[1663]
+          parrots         pulses    
+adose     1015582223240   15496791.382   
+pdose     1015582198185   15496791.000   
+mdose     1015582223240   15496791.382   
+
+pulses/sec  173
+adc/sec     11345716
+adc/pulse   65582
+mix_rem     25055
+
+acurrent     8.656227 nA
+pcurrent     8.650000 nA
+
+[1664]
+          parrots         pulses    
+adose     1015593570777   15496964.535   
+pdose     1015593535740   15496964.000   
+mdose     1015593570777   15496964.535   
+
+pulses/sec  173
+adc/sec     11347537
+adc/pulse   65592
+mix_rem     35037
+
+acurrent     8.657616 nA
+pcurrent     8.650000 nA
+
+[1665]
+          parrots         pulses    
+adose     1015604919102   15497137.699   
+pdose     1015604873295   15497137.000   
+mdose     1015604919102   15497137.699   
+
+pulses/sec  173
+adc/sec     11348325
+adc/pulse   65597
+mix_rem     45807
+
+acurrent     8.658217 nA
+pcurrent     8.650000 nA
+
+[1666]
+          parrots         pulses    
+adose     1015616267489   15497310.864   
+pdose     1015616210850   15497310.000   
+mdose     1015616267489   15497310.864   
+
+pulses/sec  173
+adc/sec     11348387
+adc/pulse   65597
+mix_rem     56639
+
+acurrent     8.658264 nA
+pcurrent     8.650000 nA
+
+[1667]
+          parrots         pulses    
+adose     1015627620065   15497484.093   
+pdose     1015627613940   15497484.000   
+mdose     1015627620065   15497484.093   
+
+pulses/sec  174
+adc/sec     11352576
+adc/pulse   65244
+mix_rem     6125
+
+acurrent     8.661460 nA
+pcurrent     8.700000 nA
+
+[1668]
+          parrots         pulses    
+adose     1015638969942   15497657.281   
+pdose     1015638951495   15497657.000   
+mdose     1015638969942   15497657.281   
+
+pulses/sec  173
+adc/sec     11349877
+adc/pulse   65606
+mix_rem     18447
+
+acurrent     8.659401 nA
+pcurrent     8.650000 nA
+
+[1669]
+          parrots         pulses    
+adose     1015650312516   15497830.358   
+pdose     1015650289050   15497830.000   
+mdose     1015650312516   15497830.358   
+
+pulses/sec  173
+adc/sec     11342574
+adc/pulse   65564
+mix_rem     23466
+
+acurrent     8.653829 nA
+pcurrent     8.650000 nA
+
+[1670]
+          parrots         pulses    
+adose     1015661663544   15498003.564   
+pdose     1015661626605   15498003.000   
+mdose     1015661663544   15498003.564   
+
+pulses/sec  173
+adc/sec     11351028
+adc/pulse   65612
+mix_rem     36939
+
+acurrent     8.660279 nA
+pcurrent     8.650000 nA
+
+

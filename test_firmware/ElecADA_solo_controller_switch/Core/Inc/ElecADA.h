@@ -1,62 +1,16 @@
-/*
- * ElecADA.h
- *
- *  Created on: Apr 3, 2026
- *      Author: Tony
- */
-
 #ifndef INC_ELECADA_H_
 #define INC_ELECADA_H_
 
 #include "common.h"
 #include "delay_micros.h"
 
-
-typedef struct {
-	volatile bool start;
-	volatile int64_t adc_dose;
-	volatile uint16_t data;
-	volatile uint32_t pulse_dose;
-	volatile uint64_t mix_dose;
-	volatile int64_t last_adc_dose;
-	volatile uint32_t start_tick;
-	volatile uint32_t cnt;
-	volatile uint32_t last_pulses_sec;
-	volatile int64_t  last_adc_sec;
-	volatile int32_t time_update;
-
-	volatile uint32_t temp_pulses;
-	volatile int32_t temp_adc;
-	volatile uint32_t pulses;
-	volatile uint32_t last_pulses;
-	volatile uint16_t last_adc;
-	volatile uint64_t temp_dose;
-	volatile bool first_entry;
-	volatile bool adc_ready;
-	volatile bool uart_lock;
-	bool start_stop;
-	bool sync_latch_low;
-	bool sync_latch_high;
-	uint8_t mode;
-
-	bool stop_sync;
-
-	bool comparator_triggered;
-}Testing_t;
-
-typedef struct {
-	volatile uint32_t pulse;   // Для периода импульсов
-	volatile uint32_t spot;    // Для времени спота
-} Timers_t;
+#define MAX_WIN_SIZE 32
 
 typedef enum {
 	SETTINGS_MODE = 1,
-	SYNC_MODE = 2
+	SYNC_MODE     = 2
 } DOSIMETER_MODE;
 
-extern uint16_t MAX_ADC;
-
-void Read_ADC();
 typedef enum {
 	HOLD_ADC = 0,
 	RESET_ADC,
@@ -65,22 +19,86 @@ typedef enum {
 	CLOSE_BOTH
 } ADC_STATE;
 
+typedef struct {
+	/* 1. Конфигурация (задаётся командами по UART) */
+	uint8_t  mode;              // 0 = SETTINGS, 1 = SYNC
+	uint8_t  rst_mode;          // 0 = отсечка по компаратору, 1 = предиктивная отсечка по АЦП
+	uint8_t  win_n;             // Размер скользящего окна (1..32, по умолчанию 8)
+	int32_t  time_update;       // Период вывода в SETTINGS_MODE (мс)
+	uint32_t sync_window_us;    // Окно интегрирования в SYNC_MODE (мкс, 0 = по фронту)
+	int64_t  target_dose;       // Целевая доза отсечки (в отсчётах АЦП)
+	bool     target_dose_en;    // Разрешение отсечки по целевой дозе
+	bool     arr_en;            // Разрешение дампа массива АЦП в UART
 
-void Start_ADC();
-void Start_Integrator_Processing();
-void Stop_Integrator_Processing();
-void Reset_Integrator();
+	/* 2. Состояние процесса (флаги автомата состояний) */
+	volatile bool start;
+	volatile bool sync_window_active;
+	volatile bool stop_sync;
+	volatile bool target_reached;
+	volatile bool is_pre_int_measure;
+	volatile bool adc_ready;
+	volatile bool uart_lock;
+	volatile bool first_entry;
+	volatile bool comparator_triggered;
+	bool start_stop;
+	bool sync_latch_low;
+	bool sync_latch_high;
+
+	/* 3. Измерения и счётчики дозы */
+	volatile uint16_t data;
+	volatile uint16_t last_adc;
+	volatile int64_t  adc_dose;
+	volatile int64_t  last_adc_sec;
+	volatile int32_t  temp_adc;
+
+	volatile uint32_t pulses;
+	volatile uint32_t last_pulses;
+	volatile uint32_t last_pulses_sec;
+	volatile uint32_t pulse_dose;
+	volatile uint32_t temp_pulses;
+	volatile uint64_t temp_dose;
+	volatile uint64_t mix_dose;
+
+	volatile uint32_t start_tick;
+	volatile uint32_t cnt;
+} Testing_t;
+
+typedef struct {
+	volatile uint32_t pulse;
+	volatile uint32_t spot;
+} Timers_t;
+
+extern DOSIMETER_MODE dosimeter_mode;
+extern uint16_t MAX_ADC;
+extern Testing_t ts;
+extern Timers_t tim;
+
+/* --- Слой 1: Управление аппаратурой (ключи, АЦП, компаратор) --- */
 void Set_ADC_switches(ADC_STATE state);
-void Start_Comparator();
-void Stop_Comparator();
-void Process_ADC_data_for_test(uint16_t data);
-void Process_ADC_data_for_sync(uint16_t data);
+void Start_ADC(void);
+void Stop_ADC(void);
+void Abort_ADC_Cycle(void);
+uint16_t Measure_ADC_Immediate(void);
+void Start_Comparator(void);
+void Stop_Comparator(void);
 
-void Send_data_sync();
+/* --- Слой 2: Управление циклом интегрирования --- */
+void Start_Integrator_Processing(void);
+void Stop_Integrator_Processing(void);
+void Reset_Integrator(void);
+uint16_t Restart_Ramp_Cycle(bool measure_peak);
+
+/* --- Слой 3: Обработка данных и скользящее окно --- */
+void Read_ADC(void);
 void Process_ADC_data_sync(uint16_t data);
 void Process_ADC_data_for_settings(uint16_t data);
-void tx_processing();
+void Reset_Moving_Window(void);
+
+/* --- Слой 4: Статистика, телеметрия и протокол --- */
+void Reset_Stats(void);
+void send_data_test(void);
+void send_data_sync(void);
+void tx_processing(void);
 void dose_parse_data(uint8_t *data);
-///
 
 #endif /* INC_ELECADA_H_ */
