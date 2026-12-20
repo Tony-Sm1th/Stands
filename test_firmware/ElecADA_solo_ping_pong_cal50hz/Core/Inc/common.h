@@ -55,7 +55,6 @@ extern SD_HandleTypeDef hsd1;
 #define Start_Stop_IRQ  EXTI15_10_IRQn
 #define adc_timer_IRQ	TIM2_IRQn
 #define pulse_timer_IRQ	TIM5_IRQn
-uint32_t Processing_Timer(bool sw, volatile uint32_t *pTimer);
 
 void print_UART(UART_HandleTypeDef *p_uart, const uint8_t *buf, size_t len);
 

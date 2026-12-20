@@ -31,7 +31,7 @@
 #include "USART_cmd.h"
 #include "delay_micros.h"
 
-//#include <stm32f7xx_hal_sd.h>
+// #include <stm32f7xx_hal_sd.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -42,7 +42,9 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define USB_BUFFLEN 500
-#define DEAD_TIME_TICKS (216 * 50) // 50 мкс при частоте ядра 216 МГц
+#define DEAD_TIME_TICKS (216 * 50)	// 50 мкс при частоте ядра 216 МГц
+#define SYNC_MIN_PULSE_WIDTH_US 10U // Минимальная длительность синхроимпульса (защита от дребезга, мкс)
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -97,7 +99,8 @@ void Reset_SPI_DMA();
  * @brief  The application entry point.
  * @retval int
  */
-int main(void) {
+int main(void)
+{
 
 	/* USER CODE BEGIN 1 */
 
@@ -132,8 +135,8 @@ int main(void) {
 	/* USER CODE BEGIN 2 */
 	USART_net_init(out_uart);
 	USART_set_parse_func(string_parse);
-//	HAL_UART_Receive_IT(&spiu_uart, &rx_buf, 1);
-	HAL_UART_Receive_IT(out_uart, (uint8_t*) str, 1);
+	//	HAL_UART_Receive_IT(&spiu_uart, &rx_buf, 1);
+	HAL_UART_Receive_IT(out_uart, (uint8_t *)str, 1);
 
 	DWT_Init();
 
@@ -145,36 +148,45 @@ int main(void) {
 
 	printf("[INFO] START F7\n");
 
-	//HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
+	// HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin,RESET);
 
-//	FRESULT fr = Mount_SD_Card();
-//	if (fr != FR_OK) {
-//		printf("[WARN] SD card not available, continuing without SD\n");
-//		sd_manager.is_ready = false;
-//	}
+	//	FRESULT fr = Mount_SD_Card();
+	//	if (fr != FR_OK) {
+	//		printf("[WARN] SD card not available, continuing without SD\n");
+	//		sd_manager.is_ready = false;
+	//	}
 	HAL_TIM_Base_Start(&pulse_cnt_ovf);
 
-	//HAL_TIM_Base_Start_IT(&pulse_cnt);
+	// HAL_TIM_Base_Start_IT(&pulse_cnt);
 	HAL_TIM_Base_Start(&pulse_cnt);
 	/* USER CODE END 2 */
 
 	/* Infinite loop */
 	/* USER CODE BEGIN WHILE */
-	while (1) {
+	while (1)
+	{
+		// Непрерывное фоновое обновление фазы 50 Гц и контроль окон калибровки
+		Update_50Hz_Phase_Background();
+		Process_50Hz_Calibration_Loop();
+
 		// 0. Мгновенная отсечка при достижении целевой дозы (если включено tdose_en:1)
-		if (ts.start && ts.target_reached) {
+		if (ts.start && ts.target_reached)
+		{
 			Stop_Comparator();
 			Abort_ADC_Cycle();
 			Set_Channel_State(ts.active_ch, HOLD_ADC);
 			Stop_ADC();
 
-			if (dosimeter_mode == SYNC_MODE) {
+			if (dosimeter_mode == SYNC_MODE)
+			{
 				ts.sync_window_active = false;
 				ts.start_stop = true;
 				ts.sync_latch_high = true;
 				send_data_sync();
 				HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, RESET);
-			} else {
+			}
+			else
+			{
 				send_data_test();
 				ts.start = false;
 			}
@@ -191,10 +203,10 @@ int main(void) {
 		}
 
 		// 1. Проверка принудительного окончания в режиме SYNC по времени swin
-		if (ts.start && dosimeter_mode == SYNC_MODE && ts.sync_window_active) {
-			if (ts.sync_window_us > 0
-					&& Processing_Timer(false, &tim.spot)
-							>= ts.sync_window_us) {
+		if (ts.start && dosimeter_mode == SYNC_MODE && ts.sync_window_active)
+		{
+			if (ts.sync_window_us > 0 && Processing_Timer(CHECK_TIMER, &tim.spot) >= ts.sync_window_us)
+			{
 				ts.sync_window_active = false;
 				ts.start_stop = true;
 				ts.sync_latch_high = true;
@@ -203,19 +215,24 @@ int main(void) {
 		}
 
 		// 2. Завершение окна SYNC (переход в точку B по таймеру swin или заднему фронту)
-		if (ts.stop_sync) {
+		if (ts.stop_sync)
+		{
 			Stop_Comparator();
 			Abort_ADC_Cycle(); // Глушим текущий такт АЦП
 			// 1. Замораживаем остаток пилы в точке (B) БЕЗ сброса!
 			Set_Channel_State(ts.active_ch, HOLD_ADC);
-			delay_us(2);
+			delay_us(INT_PEAK_SETTLE_US);
 
 			// 2. Считываем точку (B) и прибавляем чистый остаток от последней "полки" ts.last_adc
-			if (!ts.is_pre_int_measure) {
+			if (!ts.is_pre_int_measure)
+			{
+				uint32_t dt_final_us = (DWT->CYCCNT - ts.last_sample_cyc) / TO_US;
 				uint16_t final_adc = Measure_ADC_Immediate();
-				if (final_adc >= ts.last_adc) {
-					ts.adc_dose += (int64_t) (final_adc - ts.last_adc);
-				}
+				int32_t final_delta = (int32_t)final_adc - (int32_t)ts.last_adc;
+				if (final_delta < RAMP_RESET_GLITCH_THR)
+					final_delta = 0;
+				final_delta = Apply_50Hz_Correction(final_delta, dt_final_us);
+				ts.adc_dose += (int64_t)final_delta;
 			}
 
 			// 3. Отправляем итоговый результат в UART
@@ -238,32 +255,44 @@ int main(void) {
 		// 3. Непрерывный цикл АЦП (точка A -> шаги пилы -> точка B)
 		__disable_irq();
 		bool ready = ts.adc_ready && !ts.stop_sync;
-		if (ready) {
+		if (ready)
+		{
 			ts.adc_ready = false;
 		}
 		__enable_irq();
 
-		if (ready) {
-			if (ts.is_pre_int_measure) {
+		if (ready)
+		{
+			if (ts.is_pre_int_measure)
+			{
 				__disable_irq();
-				HAL_SPI_Receive(&adc_spi, (uint8_t*) &(ts.data), 1, 10);
+				HAL_SPI_Receive(&adc_spi, (uint8_t *)&(ts.data), 1, ADC_SPI_TIMEOUT_MS);
 				ts.last_adc = ts.data;
 				ts.ch_base[0] = ts.data;
+				ts.last_sample_cyc = DWT->CYCCNT; // Точка отсчёта времени для 1-го шага пилы
 				ts.is_pre_int_measure = false;
 				__enable_irq();
 
 				Set_Channel_State(0, START_INTEGRATING);
 				Start_Comparator();
-				Start_ADC();
-			} else {
+				Start_ADC(); // Запустит непрерывный PWM (если adc_period >= 6) или OPM (если 0)
+			}
+			else
+			{
 				Read_ADC();
 
-				bool keep_running = ts.start && !ts.target_reached
-						&& (dosimeter_mode == SETTINGS_MODE
-								|| ts.sync_window_active);
-				if (keep_running) {
-					Start_ADC();
-				} else {
+				bool keep_running = ts.start && !ts.target_reached && (dosimeter_mode == SETTINGS_MODE || ts.sync_window_active);
+				if (keep_running)
+				{
+					// В быстром режиме (adc_period == 0) TIM2 работал в OPM и остановился — запускаем снова.
+					// При adc_period >= 6 TIM2 крутится сам аппаратно, повторный Start_ADC() не нужен!
+					if (ts.adc_period_us < ADC_MIN_PERIOD_US)
+					{
+						Start_ADC();
+					}
+				}
+				else
+				{
 					Stop_ADC();
 				}
 			}
@@ -280,9 +309,10 @@ int main(void) {
  * @brief System Clock Configuration
  * @retval None
  */
-void SystemClock_Config(void) {
-	RCC_OscInitTypeDef RCC_OscInitStruct = { 0 };
-	RCC_ClkInitTypeDef RCC_ClkInitStruct = { 0 };
+void SystemClock_Config(void)
+{
+	RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+	RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
 	/** Configure the main internal regulator output voltage
 	 */
@@ -301,26 +331,28 @@ void SystemClock_Config(void) {
 	RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
 	RCC_OscInitStruct.PLL.PLLQ = 9;
 	RCC_OscInitStruct.PLL.PLLR = 2;
-	if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK) {
+	if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+	{
 		Error_Handler();
 	}
 
 	/** Activate the Over-Drive mode
 	 */
-	if (HAL_PWREx_EnableOverDrive() != HAL_OK) {
+	if (HAL_PWREx_EnableOverDrive() != HAL_OK)
+	{
 		Error_Handler();
 	}
 
 	/** Initializes the CPU, AHB and APB buses clocks
 	 */
-	RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
-			| RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+	RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
 	RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
 	RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
 	RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
 	RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
 
-	if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_7) != HAL_OK) {
+	if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_7) != HAL_OK)
+	{
 		Error_Handler();
 	}
 }
@@ -330,7 +362,8 @@ void SystemClock_Config(void) {
  * @param None
  * @retval None
  */
-static void MX_SDMMC1_SD_Init(void) {
+static void MX_SDMMC1_SD_Init(void)
+{
 
 	/* USER CODE BEGIN SDMMC1_Init 0 */
 
@@ -347,15 +380,14 @@ static void MX_SDMMC1_SD_Init(void) {
 	hsd1.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_DISABLE;
 	hsd1.Init.ClockDiv = 0;
 	/* USER CODE BEGIN SDMMC1_Init 2 */
-//  HAL_SD_Init(&sd_card);
-//  HAL_Delay(10);
-//
-//  if (HAL_SD_ConfigWideBusOperation(&sd_card, SDMMC_BUS_WIDE_4B) != HAL_OK)
-//  {
-//      Error_Handler();
-//  }
+	//  HAL_SD_Init(&sd_card);
+	//  HAL_Delay(10);
+	//
+	//  if (HAL_SD_ConfigWideBusOperation(&sd_card, SDMMC_BUS_WIDE_4B) != HAL_OK)
+	//  {
+	//      Error_Handler();
+	//  }
 	/* USER CODE END SDMMC1_Init 2 */
-
 }
 
 /**
@@ -363,7 +395,8 @@ static void MX_SDMMC1_SD_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_SPI1_Init(void) {
+static void MX_SPI1_Init(void)
+{
 
 	/* USER CODE BEGIN SPI1_Init 0 */
 
@@ -387,12 +420,12 @@ static void MX_SPI1_Init(void) {
 	hspi1.Init.CRCPolynomial = 7;
 	hspi1.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
 	hspi1.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
-	if (HAL_SPI_Init(&hspi1) != HAL_OK) {
+	if (HAL_SPI_Init(&hspi1) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	/* USER CODE BEGIN SPI1_Init 2 */
 	/* USER CODE END SPI1_Init 2 */
-
 }
 
 /**
@@ -400,15 +433,16 @@ static void MX_SPI1_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_TIM2_Init(void) {
+static void MX_TIM2_Init(void)
+{
 
 	/* USER CODE BEGIN TIM2_Init 0 */
 
 	/* USER CODE END TIM2_Init 0 */
 
-	TIM_ClockConfigTypeDef sClockSourceConfig = { 0 };
-	TIM_MasterConfigTypeDef sMasterConfig = { 0 };
-	TIM_OC_InitTypeDef sConfigOC = { 0 };
+	TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+	TIM_MasterConfigTypeDef sMasterConfig = {0};
+	TIM_OC_InitTypeDef sConfigOC = {0};
 
 	/* USER CODE BEGIN TIM2_Init 1 */
 
@@ -419,38 +453,37 @@ static void MX_TIM2_Init(void) {
 	htim2.Init.Period = 2;
 	htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
 	htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-	if (HAL_TIM_Base_Init(&htim2) != HAL_OK) {
+	if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
-	if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK) {
+	if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK)
+	{
 		Error_Handler();
 	}
-	if (HAL_TIM_PWM_Init(&htim2) != HAL_OK) {
-		Error_Handler();
-	}
-	if (HAL_TIM_OnePulse_Init(&htim2, TIM_OPMODE_SINGLE) != HAL_OK) {
+	if (HAL_TIM_PWM_Init(&htim2) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
 	sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
-	if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig)
-			!= HAL_OK) {
+	if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sConfigOC.OCMode = TIM_OCMODE_PWM2;
 	sConfigOC.Pulse = 1;
 	sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
 	sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
-	if (HAL_TIM_PWM_ConfigChannel(&htim2, &sConfigOC, TIM_CHANNEL_1)
-			!= HAL_OK) {
+	if (HAL_TIM_PWM_ConfigChannel(&htim2, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	/* USER CODE BEGIN TIM2_Init 2 */
 
 	/* USER CODE END TIM2_Init 2 */
 	HAL_TIM_MspPostInit(&htim2);
-
 }
 
 /**
@@ -458,14 +491,15 @@ static void MX_TIM2_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_TIM5_Init(void) {
+static void MX_TIM5_Init(void)
+{
 
 	/* USER CODE BEGIN TIM5_Init 0 */
 
 	/* USER CODE END TIM5_Init 0 */
 
-	TIM_SlaveConfigTypeDef sSlaveConfig = { 0 };
-	TIM_MasterConfigTypeDef sMasterConfig = { 0 };
+	TIM_SlaveConfigTypeDef sSlaveConfig = {0};
+	TIM_MasterConfigTypeDef sMasterConfig = {0};
 
 	/* USER CODE BEGIN TIM5_Init 1 */
 
@@ -476,29 +510,30 @@ static void MX_TIM5_Init(void) {
 	htim5.Init.Period = 4294967295;
 	htim5.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
 	htim5.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
-	if (HAL_TIM_Base_Init(&htim5) != HAL_OK) {
+	if (HAL_TIM_Base_Init(&htim5) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sSlaveConfig.SlaveMode = TIM_SLAVEMODE_EXTERNAL1;
 	sSlaveConfig.InputTrigger = TIM_TS_TI1FP1;
 	sSlaveConfig.TriggerPolarity = TIM_TRIGGERPOLARITY_FALLING;
 	sSlaveConfig.TriggerFilter = 5;
-	if (HAL_TIM_SlaveConfigSynchro(&htim5, &sSlaveConfig) != HAL_OK) {
+	if (HAL_TIM_SlaveConfigSynchro(&htim5, &sSlaveConfig) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sMasterConfig.MasterOutputTrigger = TIM_TRGO_UPDATE;
 	sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
-	if (HAL_TIMEx_MasterConfigSynchronization(&htim5, &sMasterConfig)
-			!= HAL_OK) {
+	if (HAL_TIMEx_MasterConfigSynchronization(&htim5, &sMasterConfig) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	/* USER CODE BEGIN TIM5_Init 2 */
-//TIM_TS_ITR3;
-	//TIM_TS_TI1F_ED;
-	//sSlaveConfig.InputTrigger = TIM_TS_TI1FP1;
-	// sSlaveConfig.TriggerPolarity = TIM_TRIGGERPOLARITY_RISING;
+	// TIM_TS_ITR3;
+	// TIM_TS_TI1F_ED;
+	// sSlaveConfig.InputTrigger = TIM_TS_TI1FP1;
+	//  sSlaveConfig.TriggerPolarity = TIM_TRIGGERPOLARITY_RISING;
 	/* USER CODE END TIM5_Init 2 */
-
 }
 
 /**
@@ -506,14 +541,15 @@ static void MX_TIM5_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_TIM8_Init(void) {
+static void MX_TIM8_Init(void)
+{
 
 	/* USER CODE BEGIN TIM8_Init 0 */
 
 	/* USER CODE END TIM8_Init 0 */
 
-	TIM_SlaveConfigTypeDef sSlaveConfig = { 0 };
-	TIM_MasterConfigTypeDef sMasterConfig = { 0 };
+	TIM_SlaveConfigTypeDef sSlaveConfig = {0};
+	TIM_MasterConfigTypeDef sMasterConfig = {0};
 
 	/* USER CODE BEGIN TIM8_Init 1 */
 
@@ -525,25 +561,26 @@ static void MX_TIM8_Init(void) {
 	htim8.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
 	htim8.Init.RepetitionCounter = 0;
 	htim8.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-	if (HAL_TIM_Base_Init(&htim8) != HAL_OK) {
+	if (HAL_TIM_Base_Init(&htim8) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sSlaveConfig.SlaveMode = TIM_SLAVEMODE_EXTERNAL1;
 	sSlaveConfig.InputTrigger = TIM_TS_ITR3;
-	if (HAL_TIM_SlaveConfigSynchro(&htim8, &sSlaveConfig) != HAL_OK) {
+	if (HAL_TIM_SlaveConfigSynchro(&htim8, &sSlaveConfig) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
 	sMasterConfig.MasterOutputTrigger2 = TIM_TRGO2_RESET;
 	sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
-	if (HAL_TIMEx_MasterConfigSynchronization(&htim8, &sMasterConfig)
-			!= HAL_OK) {
+	if (HAL_TIMEx_MasterConfigSynchronization(&htim8, &sMasterConfig) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	/* USER CODE BEGIN TIM8_Init 2 */
 
 	/* USER CODE END TIM8_Init 2 */
-
 }
 
 /**
@@ -551,7 +588,8 @@ static void MX_TIM8_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_UART7_Init(void) {
+static void MX_UART7_Init(void)
+{
 
 	/* USER CODE BEGIN UART7_Init 0 */
 
@@ -570,13 +608,13 @@ static void MX_UART7_Init(void) {
 	huart7.Init.OverSampling = UART_OVERSAMPLING_16;
 	huart7.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
 	huart7.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
-	if (HAL_UART_Init(&huart7) != HAL_OK) {
+	if (HAL_UART_Init(&huart7) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	/* USER CODE BEGIN UART7_Init 2 */
 
 	/* USER CODE END UART7_Init 2 */
-
 }
 
 /**
@@ -584,7 +622,8 @@ static void MX_UART7_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_USART3_UART_Init(void) {
+static void MX_USART3_UART_Init(void)
+{
 
 	/* USER CODE BEGIN USART3_Init 0 */
 
@@ -603,19 +642,20 @@ static void MX_USART3_UART_Init(void) {
 	huart3.Init.OverSampling = UART_OVERSAMPLING_16;
 	huart3.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
 	huart3.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
-	if (HAL_UART_Init(&huart3) != HAL_OK) {
+	if (HAL_UART_Init(&huart3) != HAL_OK)
+	{
 		Error_Handler();
 	}
 	/* USER CODE BEGIN USART3_Init 2 */
 
 	/* USER CODE END USART3_Init 2 */
-
 }
 
 /**
  * Enable DMA controller clock
  */
-static void MX_DMA_Init(void) {
+static void MX_DMA_Init(void)
+{
 
 	/* DMA controller clock enable */
 	__HAL_RCC_DMA1_CLK_ENABLE();
@@ -628,7 +668,6 @@ static void MX_DMA_Init(void) {
 	/* DMA2_Stream3_IRQn interrupt configuration */
 	HAL_NVIC_SetPriority(DMA2_Stream3_IRQn, 5, 0);
 	HAL_NVIC_EnableIRQ(DMA2_Stream3_IRQn);
-
 }
 
 /**
@@ -636,8 +675,9 @@ static void MX_DMA_Init(void) {
  * @param None
  * @retval None
  */
-static void MX_GPIO_Init(void) {
-	GPIO_InitTypeDef GPIO_InitStruct = { 0 };
+static void MX_GPIO_Init(void)
+{
+	GPIO_InitTypeDef GPIO_InitStruct = {0};
 	/* USER CODE BEGIN MX_GPIO_Init_1 */
 	/* USER CODE END MX_GPIO_Init_1 */
 
@@ -656,15 +696,15 @@ static void MX_GPIO_Init(void) {
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(GPIOE,
-	TEST_Pin | L_ERROR_Pin | L_HANDSHAKE_Pin | L_DOSE_RDY_Pin | MCU1_S1_Pin,
-			GPIO_PIN_RESET);
+					  TEST_Pin | L_ERROR_Pin | L_HANDSHAKE_Pin | L_DOSE_RDY_Pin | MCU1_S1_Pin,
+					  GPIO_PIN_RESET);
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(MCU2_S1_GPIO_Port, MCU2_S1_Pin, GPIO_PIN_SET);
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(GPIOF,
-	MCU2_S2_Pin | L_RSV_EXIT_Pin | L_MAX_LAYER_DOSE_Pin, GPIO_PIN_RESET);
+					  MCU2_S2_Pin | L_RSV_EXIT_Pin | L_MAX_LAYER_DOSE_Pin, GPIO_PIN_RESET);
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(nPR_GPIO_Port, nPR_Pin, GPIO_PIN_SET);
@@ -674,19 +714,18 @@ static void MX_GPIO_Init(void) {
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(GPIOB, LD1_Pin | CS_4_Pin | LD3_Pin | LD2_Pin,
-			GPIO_PIN_RESET);
+					  GPIO_PIN_RESET);
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(USB_PowerSwitchOn_GPIO_Port, USB_PowerSwitchOn_Pin,
-			GPIO_PIN_RESET);
+					  GPIO_PIN_RESET);
 
 	/*Configure GPIO pin Output Level */
 	HAL_GPIO_WritePin(UART_RE_DE_GPIO_Port, UART_RE_DE_Pin, GPIO_PIN_RESET);
 
 	/*Configure GPIO pins : MCU1_S2_Pin TEST_Pin L_HANDSHAKE_Pin L_DOSE_RDY_Pin
 	 MCU1_S1_Pin */
-	GPIO_InitStruct.Pin = MCU1_S2_Pin | TEST_Pin | L_HANDSHAKE_Pin
-			| L_DOSE_RDY_Pin | MCU1_S1_Pin;
+	GPIO_InitStruct.Pin = MCU1_S2_Pin | TEST_Pin | L_HANDSHAKE_Pin | L_DOSE_RDY_Pin | MCU1_S1_Pin;
 	GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -694,8 +733,7 @@ static void MX_GPIO_Init(void) {
 
 	/*Configure GPIO pins : PE3 PE6 PE12 PE13
 	 PE14 PE15 PE1 */
-	GPIO_InitStruct.Pin = GPIO_PIN_3 | GPIO_PIN_6 | GPIO_PIN_12 | GPIO_PIN_13
-			| GPIO_PIN_14 | GPIO_PIN_15 | GPIO_PIN_1;
+	GPIO_InitStruct.Pin = GPIO_PIN_3 | GPIO_PIN_6 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15 | GPIO_PIN_1;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
@@ -715,16 +753,13 @@ static void MX_GPIO_Init(void) {
 	/*Configure GPIO pins : PF0 PF1 PF2 PF3
 	 PF4 PF5 PF6 PF9
 	 PF10 PF11 PF12 */
-	GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3
-			| GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_9 | GPIO_PIN_10
-			| GPIO_PIN_11 | GPIO_PIN_12;
+	GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
 
 	/*Configure GPIO pins : MCU2_S1_Pin MCU2_S2_Pin L_RSV_EXIT_Pin L_MAX_LAYER_DOSE_Pin */
-	GPIO_InitStruct.Pin = MCU2_S1_Pin | MCU2_S2_Pin | L_RSV_EXIT_Pin
-			| L_MAX_LAYER_DOSE_Pin;
+	GPIO_InitStruct.Pin = MCU2_S1_Pin | MCU2_S2_Pin | L_RSV_EXIT_Pin | L_MAX_LAYER_DOSE_Pin;
 	GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -739,16 +774,14 @@ static void MX_GPIO_Init(void) {
 
 	/*Configure GPIO pins : PC1 PC2 PC3 PC4
 	 PC5 PC7 */
-	GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4
-			| GPIO_PIN_5 | GPIO_PIN_7;
+	GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_7;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
 	/*Configure GPIO pins : PA1 PA2 PA4 PA8
 	 PA9 PA10 PA11 PA12 */
-	GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_8
-			| GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
+	GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
@@ -770,9 +803,7 @@ static void MX_GPIO_Init(void) {
 	/*Configure GPIO pins : PB1 PB2 PB10 PB12
 	 PB13 PB15 PB3 PB4
 	 PB5 PB6 PB8 PB9 */
-	GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_10 | GPIO_PIN_12
-			| GPIO_PIN_13 | GPIO_PIN_15 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5
-			| GPIO_PIN_6 | GPIO_PIN_8 | GPIO_PIN_9;
+	GPIO_InitStruct.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_10 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_8 | GPIO_PIN_9;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
@@ -786,9 +817,7 @@ static void MX_GPIO_Init(void) {
 	/*Configure GPIO pins : PG0 PG1 PG2 PG3
 	 PG4 PG5 PG8 PG10
 	 PG11 PG12 PG13 PG15 */
-	GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3
-			| GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_8 | GPIO_PIN_10 | GPIO_PIN_11
-			| GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15;
+	GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_8 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_15;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
@@ -804,9 +833,7 @@ static void MX_GPIO_Init(void) {
 	 PD14 PD15 PD0 PD1
 	 PD3 PD4 PD5 PD6
 	 PD7 */
-	GPIO_InitStruct.Pin = GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13
-			| GPIO_PIN_14 | GPIO_PIN_15 | GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_3
-			| GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
+	GPIO_InitStruct.Pin = GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15 | GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
 	GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 	HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
@@ -857,17 +884,22 @@ static void MX_GPIO_Init(void) {
 }
 
 /* USER CODE BEGIN 4 */
-int _write(int file, char *ptr, int len) {
-	(void) file;
-	if (file == 1) {
-		print_UART(out_uart, (uint8_t*) ptr, len);
+int _write(int file, char *ptr, int len)
+{
+	(void)file;
+	if (file == 1)
+	{
+		print_UART(out_uart, (uint8_t *)ptr, len);
 	}
 	return len;
 }
 
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
-	if (huart == out_uart) {
-		while (__HAL_UART_GET_FLAG(huart, UART_FLAG_TC) == RESET) {
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+	if (huart == out_uart)
+	{
+		while (__HAL_UART_GET_FLAG(huart, UART_FLAG_TC) == RESET)
+		{
 			__NOP();
 		}
 		ts.uart_lock = false;
@@ -875,38 +907,42 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
 	}
 }
 
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
-	if (huart == out_uart) {
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+	if (huart == out_uart)
+	{
 		USART_cmd_RxCpltCallback();
 	}
 }
 
-void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim) {
-	if (htim == &adc_timer && !ts.adc_ready) {
-//		ts.adc_ready = true;
-//		HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, SET);
-//		HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
-
+void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
+{
+	if (htim == &adc_timer && !ts.adc_ready)
+	{
+		//		ts.adc_ready = true;
+		//		HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, SET);
+		//		HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
 	}
 }
 
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
-	if (htim == &adc_timer && !ts.adc_ready) {
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+	if (htim == &adc_timer && !ts.adc_ready)
+	{
 		ts.adc_ready = true;
 		HAL_GPIO_WritePin(L_ERROR_GPIO_Port, L_ERROR_Pin, RESET);
 
-		//HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
+		// HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
 
-//		if(ts.comparator_triggered){
-//			Start_Integrator_Processing();
-//			ts.comparator_triggered = false;
-//		}
-		//HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, RESET);
-
+		//		if(ts.comparator_triggered){
+		//			Start_Integrator_Processing();
+		//			ts.comparator_triggered = false;
+		//		}
+		// HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, RESET);
 	}
 }
 
-//void HAL_TIM_TriggerCallback(TIM_HandleTypeDef *htim) {
+// void HAL_TIM_TriggerCallback(TIM_HandleTypeDef *htim) {
 //	if (htim == &pulse_cnt) {
 //		HAL_GPIO_TogglePin(L_ERROR_GPIO_Port, L_ERROR_Pin);
 //
@@ -927,9 +963,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
 //	}
 //}
 
-void HAL_TIM_TriggerCallback(TIM_HandleTypeDef *htim) {
-	if (htim == &pulse_cnt) {
-		if (ts.rst_mode == 1) {
+void HAL_TIM_TriggerCallback(TIM_HandleTypeDef *htim)
+{
+	if (htim == &pulse_cnt)
+	{
+		if (ts.rst_mode == 1)
+		{
 			Stop_Comparator();
 			return;
 		}
@@ -937,41 +976,48 @@ void HAL_TIM_TriggerCallback(TIM_HandleTypeDef *htim) {
 		Abort_ADC_Cycle(); // Глушим текущий такт АЦП
 		ts.comparator_triggered = true;
 
-		// 1. Замеряем пик, сбрасываем конденсатор и обновляем стартовую "полку" ts.last_adc
+		uint32_t dt_peak_us = (DWT->CYCCNT - ts.last_sample_cyc) / TO_US;
 		uint16_t old_base = ts.last_adc;
 		uint16_t peak_adc = Restart_Ramp_Cycle(true);
-		if (peak_adc > old_base) {
-			ts.adc_dose += (int64_t) (peak_adc - old_base);
-		}
+		int32_t peak_delta = (int32_t)peak_adc - (int32_t)old_base;
+		if (peak_delta < RAMP_RESET_GLITCH_THR)
+			peak_delta = 0;
+		peak_delta = Apply_50Hz_Correction(peak_delta, dt_peak_us);
+		ts.adc_dose += (int64_t)peak_delta;
 
 		// Обновляем счётчик импульсов компаратора
 		ts.pulses = __HAL_TIM_GET_COUNTER(&pulse_cnt);
 		ts.pulse_dose = ts.pulses;
 
 		// 2. Мгновенная проверка достижения целевой дозы прямо на пике
-		if (ts.target_dose_en && ts.target_dose > 0
-				&& ts.adc_dose >= ts.target_dose) {
+		if (ts.target_dose_en && ts.target_dose > 0 && ts.adc_dose >= ts.target_dose)
+		{
 			ts.target_reached = true;
 		}
 
 		// 3. Возвращаем в интегрирование и перезапускаем такт АЦП только если окно активно
-		if (ts.start && !ts.stop_sync && !ts.target_reached
-        && (dosimeter_mode == SETTINGS_MODE || ts.sync_window_active)) {
-    		Set_Channel_State(ts.active_ch, START_INTEGRATING);
-    		Start_Comparator();
-    		Start_ADC();
-		} else {
-    		Set_Channel_State(ts.active_ch, HOLD_ADC);
+		if (ts.start && !ts.stop_sync && !ts.target_reached && (dosimeter_mode == SETTINGS_MODE || ts.sync_window_active))
+		{
+			Set_Channel_State(ts.active_ch, START_INTEGRATING);
+			Start_Comparator();
+			Start_ADC();
+		}
+		else
+		{
+			Set_Channel_State(ts.active_ch, HOLD_ADC);
 		}
 	}
 }
 
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-	if (GPIO_Pin == L_START_STOP_Pin) {
-		if (HAL_GPIO_ReadPin(L_START_STOP_GPIO_Port, L_START_STOP_Pin)
-				== GPIO_PIN_RESET) {
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+	if (GPIO_Pin == L_START_STOP_Pin)
+	{
+		if (HAL_GPIO_ReadPin(L_START_STOP_GPIO_Port, L_START_STOP_Pin) == GPIO_PIN_RESET)
+		{
 			// Не начинаем новое окно, пока не обработано завершение предыдущего или окно уже идёт
-			if (ts.sync_window_active || ts.stop_sync) {
+			if (ts.sync_window_active || ts.stop_sync)
+			{
 				return;
 			}
 			ts.stop_sync = false;
@@ -985,14 +1031,17 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 			ts.first_entry = false;
 			ts.target_reached = false;
 
-			Processing_Timer(true, &tim.spot);
+			Processing_Timer(START_TIMER, &tim.spot);
 			Start_Integrator_Processing();
 			ts.start_stop = false;
 			ts.sync_latch_low = true;
 			HAL_GPIO_WritePin(L_RSV_EXIT_GPIO_Port, L_RSV_EXIT_Pin, SET);
-		} else if (ts.sync_window_active && ts.sync_window_us == 0) {
+		}
+		else if (ts.sync_window_active && ts.sync_window_us == 0)
+		{
 			// Защита от дребезга на фронте: минимальная длительность импульса > 10 мкс
-			if (Processing_Timer(false, &tim.spot) < 10) {
+			if (Processing_Timer(CHECK_TIMER, &tim.spot) < SYNC_MIN_PULSE_WIDTH_US)
+			{
 				return;
 			}
 			ts.sync_window_active = false;
@@ -1004,8 +1053,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 	}
 }
 
-
-//HAL_StatusTypeDef HAL_SD_InitCard_FIX(SD_HandleTypeDef *hsd) {
+// HAL_StatusTypeDef HAL_SD_InitCard_FIX(SD_HandleTypeDef *hsd) {
 //	HAL_StatusTypeDef status;
 //	SD_InitTypeDef Init;
 //
@@ -1022,14 +1070,14 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 //	}
 //
 //	return HAL_OK;
-//}
-// Функция ручного переключения на 4 бита
+// }
+//  Функция ручного переключения на 4 бита
 /*
  * @brief  Ручное переключение SD-карты в 4-битный режим с проверками
  * @param  hsd: Указатель на SD handle
  * @retval HAL статус
  */
-//HAL_StatusTypeDef SD_Switch_To_4bit(SD_HandleTypeDef *hsd) {
+// HAL_StatusTypeDef SD_Switch_To_4bit(SD_HandleTypeDef *hsd) {
 //	HAL_StatusTypeDef status;
 //
 //	if (hsd == NULL) {
@@ -1059,9 +1107,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 //	}
 //
 //	return HAL_OK;
-//}
+// }
 //
-//static void SDIO_SDCard_Test(void)
+// static void SDIO_SDCard_Test(void)
 //{
 ////  FATFS FatFs;
 ////  FIL Fil;
@@ -1178,31 +1226,33 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
  * @brief  This function is executed in case of error occurrence.
  * @retval None
  */
-void Error_Handler(void) {
+void Error_Handler(void)
+{
 	/* USER CODE BEGIN Error_Handler_Debug */
 	/* User can add his own implementation to report the HAL error return state */
 	HAL_GPIO_WritePin(LD1_GPIO_Port, LD1_Pin, SET);
 	HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, RESET);
-//HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin, SET);
+	// HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin, SET);
 	__disable_irq();
-	while (1) {
+	while (1)
+	{
 	}
 	/* USER CODE END Error_Handler_Debug */
 }
 
-#ifdef  USE_FULL_ASSERT
+#ifdef USE_FULL_ASSERT
 /**
-  * @brief  Reports the name of the source file and the source line number
-  *         where the assert_param error has occurred.
-  * @param  file: pointer to the source file name
-  * @param  line: assert_param error line source number
-  * @retval None
-  */
+ * @brief  Reports the name of the source file and the source line number
+ *         where the assert_param error has occurred.
+ * @param  file: pointer to the source file name
+ * @param  line: assert_param error line source number
+ * @retval None
+ */
 void assert_failed(uint8_t *file, uint32_t line)
 {
-  /* USER CODE BEGIN 6 */
+	/* USER CODE BEGIN 6 */
 	/* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
-  /* USER CODE END 6 */
+	 ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+	/* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */
