@@ -138,13 +138,11 @@ void Start_ADC(void) {
 	__DSB();
 	HAL_NVIC_ClearPendingIRQ(TIM2_IRQn);
 
-	//adc_tim->CNT = 0U;
-	// Ставим CNT = 3, чтобы первый цикл до спада CC1IF (CNT == 3) составил полный период (40 мкс),
-	// а не укороченные 3 мкс!
-	adc_tim->CNT = ADC_CNV_PULSE_US;
+	adc_tim->CNT = 0U;
 	adc_tim->CCER = (adc_tim->CCER & ~TIM_CCER_CC1P) | TIM_CCER_CC1E;
 	adc_tim->DIER |= TIM_DIER_CC1IE; // Прерывание строго в момент спада CNV 1->0 (CNT == 3)!
 	adc_tim->CR1 |= TIM_CR1_CEN;
+
 }
 
 void Stop_ADC(void) {
@@ -874,7 +872,13 @@ static int32_t Accumulate_And_Check_Reset(uint16_t data) {
 		}
 
 		float rise_thr = MAINS_DET_REF_RISE_10PF * cap_scale;
+		if (rise_thr < MAINS_DET_MIN_RISE_RATE) {
+			rise_thr = MAINS_DET_MIN_RISE_RATE;
+		}
 		float fall_thr = MAINS_DET_REF_FALL_10PF * cap_scale;
+		if (fall_thr > MAINS_DET_MIN_FALL_RATE) {
+			fall_thr = MAINS_DET_MIN_FALL_RATE;
+		}
 
 		cal_filt_rate = MAINS_DET_EMA_PREV * cal_filt_rate
 				+ MAINS_DET_EMA_CURR * (float) rate;
@@ -922,7 +926,12 @@ static int32_t Accumulate_And_Check_Reset(uint16_t data) {
 	// 3. Предиктивный сброс по АЦП (если выбран rst_mode == 1)
 	if (ts.rst_mode == RST_MODE_ADC_PRED && !ts.target_reached
 			&& !ts.stop_sync) {
-		int32_t avg_delta = Update_And_Get_Avg_Delta(delta_adc);
+		int32_t avg_delta =
+				(dt_us >= MAINS_CAL_MIN_STEP_US) ?
+						Update_And_Get_Avg_Delta(delta_adc) :
+						(int32_t) (
+								(win_count > 0) ?
+										(win_sum / (int64_t) win_count) : 0);
 		int32_t thresh_code = (int32_t) ((INTEGRATOR_COMP_VOLT
 				/ INTEGRATOR_ADC_VOLT) * (float) MAX_ADC);
 		if (((int32_t) data + avg_delta) >= thresh_code) {
@@ -1024,14 +1033,28 @@ void Reset_Stats(void) {
 	append_stats_10(NULL, 0, 0.0, true);
 }
 void send_data_test(void) {
+	static uint32_t last_report_sample_cyc = 0;
+	uint32_t curr_sample_cyc = ts.last_sample_cyc;
+
 	uint32_t pulses_sec = ts.pulses - ts.last_pulses_sec;
 	int64_t adc_sec = (int64_t) ts.adc_dose - ts.last_adc_sec;
 	ts.last_pulses_sec = ts.pulses;
 	ts.last_adc_sec = (int64_t) ts.adc_dose;
+
 	int64_t adc_per_pulse =
 			(pulses_sec > 0) ? (adc_sec / (int64_t) pulses_sec) : 0;
+
+	// Вычисляем реальное время интегрирования за интервал отчёта с точностью до 1/216 мкс
 	double dt_sec =
 			(ts.time_update > 0) ? ((double) ts.time_update * 1e-3) : 1.0;
+	if (ts.cnt > 0U && last_report_sample_cyc != 0U) {
+		uint32_t elapsed_ticks = curr_sample_cyc - last_report_sample_cyc;
+		if (elapsed_ticks > 0U) {
+			dt_sec = (double) elapsed_ticks / ((double) TO_US * 1e6);
+		}
+	}
+	last_report_sample_cyc = curr_sample_cyc;
+
 	double q_full_adc = CAPACITOR * 1e-12 * INTEGRATOR_ADC_VOLT;
 	double q_per_pulse = CAPACITOR * 1e-12 * INTEGRATOR_COMP_VOLT;
 	double comp_code = (double) MAX_ADC
@@ -1060,7 +1083,7 @@ void send_data_test(void) {
 			(long long) adc_sec, (long long) adc_per_pulse,
 			(unsigned long) mix_rem, current_nA_adc, current_nA_pulse);
 	if (n > 0 && n < (int) sizeof(buf) - 1) {
-		n += append_stats_10(buf + n, sizeof(buf) - n, (double) adc_sec, false);
+		n += append_stats_10(buf + n, sizeof(buf) - n, current_nA_adc, false);
 	}
 	if (ts.arr_en && n > 0 && n < (int) sizeof(buf) - 32) {
 		n += snprintf(buf + n, sizeof(buf) - n, "array (%d): ", k);
